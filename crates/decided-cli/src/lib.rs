@@ -1,18 +1,23 @@
 //! Operator-facing `wiki` CLI.
 //!
-//! Implements `wiki check` and `wiki accept` on top of the core parser, graph,
-//! DuckDB sandbox, acceptance lock, status, and append-only ledger modules.
-//! `wiki graph`, `wiki manifest`, and `wiki beads sync` are wired as delegated
-//! entry points for the graph/manifest and Beads-runner workstreams.
+//! Implements `wiki check`, `wiki accept`, and `wiki beads sync` on top of the
+//! core parser, graph, DuckDB sandbox, acceptance lock, status, ledger, and
+//! Beads runner modules. `wiki graph` and `wiki manifest` remain delegated
+//! entry points for the graph/manifest workstream.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use decided::beads::BdCliAdapter;
 use decided::db::QueryParams;
 use decided::status::BuildMode;
 
+pub mod beads;
 pub mod check;
 
+pub use beads::{
+    execute_beads_sync, issues_from_check_report, BeadsSyncError, BeadsSyncOptions, BeadsSyncReport,
+};
 pub use check::{
     compute_current_locks, derive_lock_file, detect_git_commit, execute_accept, execute_check,
     AcceptOptions, AcceptReport, CheckError, CheckOptions, CheckReport, NoteCheckReport,
@@ -34,19 +39,20 @@ Usage:
   wiki graph [--output <path>]
   wiki manifest [--output <path>]
   wiki accept <id> [--json] [--wiki-dir <dir>] [--sources <path>] [--ledger <path>]
-  wiki beads sync [--dry-run]
+  wiki beads sync [--dry-run] [--json] [--wiki-dir <dir>] [--sources <path>] [--ledger <path>] [--bd <path>]
   wiki --help
 
 Exit codes:
   0  success
-  1  check failure, release-rejected provisional decision, or validation error
+  1  check failure, release-rejected provisional decision, validation error, or Beads sync error
   2  usage error
   3  delegated command not implemented in this workstream
 
 `wiki check` defaults to draft mode and stores the acceptance lock file beside
-the ledger database as `acceptance-locks.json`. The CLI also accepts an
-optional leading `wiki` token so `cargo run -p decided-cli -- wiki check` and a
-direct `wiki check` both work.
+the ledger database as `acceptance-locks.json`. `wiki beads sync` deduplicates
+work items by note ID and issue kind and never writes acceptance locks. The CLI
+also accepts an optional leading `wiki` token so `cargo run -p decided-cli --
+wiki check` and a direct `wiki check` both work.
 ";
 
 /// Run the CLI with arguments excluding the executable name.
@@ -307,10 +313,37 @@ fn run_beads(args: &[String]) -> ExitCode {
     if args[0] != "sync" {
         return usage_error(format!("unknown beads subcommand `{}`", args[0]));
     }
+    let mut check = CheckOptions::default();
+    let mut dry_run = false;
+    let mut json = false;
+    let mut ledger_explicit = false;
+    let mut bd_binary = std::env::var_os("DECIDED_BD_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("bd"));
     let mut index = 1;
     while index < args.len() {
         match args[index].as_str() {
-            "--dry-run" => {}
+            "--dry-run" => dry_run = true,
+            "--json" => json = true,
+            "--wiki-dir" => match require_value(args, &mut index, "--wiki-dir") {
+                Ok(value) => check.wiki_dir = PathBuf::from(value),
+                Err(code) => return code,
+            },
+            "--sources" => match require_value(args, &mut index, "--sources") {
+                Ok(value) => check.sources = PathBuf::from(value),
+                Err(code) => return code,
+            },
+            "--ledger" => match require_value(args, &mut index, "--ledger") {
+                Ok(value) => {
+                    check.ledger = PathBuf::from(value);
+                    ledger_explicit = true;
+                }
+                Err(code) => return code,
+            },
+            "--bd" => match require_value(args, &mut index, "--bd") {
+                Ok(value) => bd_binary = PathBuf::from(value),
+                Err(code) => return code,
+            },
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -319,8 +352,48 @@ fn run_beads(args: &[String]) -> ExitCode {
         }
         index += 1;
     }
-    eprintln!("wiki beads sync: Beads runner is delegated to the Beads integration workstream");
-    ExitCode::from(EXIT_NOT_IMPLEMENTED)
+    if ledger_explicit {
+        check.lock_file = derive_lock_file(&check.ledger);
+    }
+    if let Some(parent) = check.sources.parent() {
+        if !parent.as_os_str().is_empty() {
+            check.root = parent.to_path_buf();
+        }
+    }
+    let root = Some(check.root.clone());
+    let options = BeadsSyncOptions {
+        check,
+        bd_binary: bd_binary.clone(),
+        root: root.clone(),
+        dry_run,
+    };
+    let mut adapter = BdCliAdapter::new(bd_binary);
+    if let Some(root) = root {
+        adapter = adapter.with_root(root);
+    }
+    match execute_beads_sync(&options, &mut adapter) {
+        Ok(report) => {
+            let rendered = if json {
+                report.render_json().map_err(BeadsSyncError::from)
+            } else {
+                Ok(report.render_human())
+            };
+            match rendered {
+                Ok(output) => {
+                    print!("{output}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("wiki beads sync: {error}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Err(error) => {
+            eprintln!("wiki beads sync: {error}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -371,13 +444,10 @@ mod tests {
             run(["manifest".to_string()]),
             ExitCode::from(EXIT_NOT_IMPLEMENTED)
         );
+        assert_eq!(run(["beads".to_string()]), ExitCode::from(EXIT_USAGE));
         assert_eq!(
-            run([
-                "beads".to_string(),
-                "sync".to_string(),
-                "--dry-run".to_string()
-            ]),
-            ExitCode::from(EXIT_NOT_IMPLEMENTED)
+            run(["beads".to_string(), "nope".to_string()]),
+            ExitCode::from(EXIT_USAGE)
         );
     }
 

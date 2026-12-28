@@ -339,7 +339,7 @@ fn check_validates_graph_and_accept_rejects_unknown_note() {
 }
 
 #[test]
-fn graph_manifest_and_beads_are_delegated_entry_points() {
+fn graph_and_manifest_are_delegated_entry_points() {
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_wiki"))
             .args(args)
@@ -352,8 +352,4 @@ fn graph_manifest_and_beads_are_delegated_entry_points() {
 
     let manifest = run(&["manifest"]);
     assert_eq!(manifest.status.code(), Some(3));
-
-    let beads = run(&["beads", "sync", "--dry-run"]);
-    assert_eq!(beads.status.code(), Some(3));
-    assert!(String::from_utf8_lossy(&beads.stderr).contains("Beads"));
 }
