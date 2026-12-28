@@ -1,0 +1,9 @@
+[package]
+name = "microgrid-controller"
+version.workspace = true
+edition.workspace = true
+description = "Deterministic islanded microgrid controller with admissible unit ranges"
+publish = false
+
+[dependencies]
+decided = { workspace = true }

@@ -5,6 +5,9 @@ members = [
     "crates/decided-macros",
     "crates/decided-cli",
     "examples/worked",
+    "examples/microgrid/crates/controller",
+    "examples/microgrid/crates/sim",
+    "examples/microgrid/crates/proofs",
 ]
 exclude = [
     "crates/decided-macros/tests/fixtures/success",
@@ -21,6 +24,7 @@ repository = "https://github.com/gastownhall/decided"
 [workspace.dependencies]
 decided = { path = "crates/decided" }
 decided-macros = { path = "crates/decided-macros" }
+microgrid-controller = { path = "examples/microgrid/crates/controller" }
 duckdb = "1.20001.0"
 proc-macro2 = { version = "1", features = ["span-locations"] }
 quote = "1"

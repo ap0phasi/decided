@@ -1,0 +1,10 @@
+[package]
+name = "microgrid-sim"
+version.workspace = true
+edition.workspace = true
+description = "Deterministic seed-42 evidence simulator for the microgrid example"
+publish = false
+
+[[bin]]
+name = "microgrid-sim"
+path = "src/main.rs"

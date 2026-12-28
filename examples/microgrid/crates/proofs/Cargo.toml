@@ -1,0 +1,14 @@
+[package]
+name = "microgrid-proofs"
+version.workspace = true
+edition.workspace = true
+description = "Self-contained exhaustive invariant checker for the microgrid controller"
+publish = false
+
+[dependencies]
+decided = { workspace = true }
+microgrid-controller = { workspace = true }
+
+[[bin]]
+name = "microgrid-proofs"
+path = "src/main.rs"
