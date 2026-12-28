@@ -417,6 +417,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "decided-worked-examples"
+version = "0.1.0"
+dependencies = [
+ "decided",
+]
+
+[[package]]
 name = "duckdb"
 version = "1.20001.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

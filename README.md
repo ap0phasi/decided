@@ -1,0 +1,306 @@
+# Decided
+
+Decided keeps subjective engineering choices attached to the code they affect.
+A flat directory of Markdown notes records decisions and facts, Rust call sites
+carry typed `Decided<T>` / `Open<T>` values, named DuckDB `sql check` blocks
+test the beliefs behind the notes, and `wiki check` computes status, appends
+results to an append-only ledger, and reports what needs attention.
+
+The authoritative product specification is [`SPEC.md`](SPEC.md). The MVP
+implementation lives in the Rust workspace under `crates/`, with worked example
+notes in `wiki/`, sample evidence in `evidence/`, and compiled example call
+sites in `examples/worked/`.
+
+## Repository layout
+
+- `crates/decided/` — value types, Markdown wiki parser, graph validation,
+  locked-down DuckDB executor, acceptance locks, status computation, ledger,
+  source scanner, manifest/graph artifacts, and Beads runner core.
+- `crates/decided-macros/` — `decided!`, `open!`, and `derive!` proc macros.
+- `crates/decided-cli/` — the `wiki` binary (`wiki check`, `wiki accept`,
+  `wiki graph`, `wiki manifest`, `wiki beads sync`).
+- `wiki/` — worked example notes for the IMU pipeline and tank planning.
+- `examples/worked/` — compiled Rust call sites that exercise the worked notes.
+- `evidence/` — sample data declared by `sources.sql`.
+- `sources.sql` — external read-only DuckDB views available to wiki SQL blocks.
+- `tests/fixtures/` — end-to-end fixtures for the planning status propagation
+  and open-decision examples.
+
+## Worked-example quickstart
+
+The repository root contains the three IMU notes from `SPEC.md`:
+
+- `wiki/imu_sample_rate.md` with `sql check=rate-holds`;
+- `wiki/imu_cutoff.md` with `sql check=below-nyquist`,
+  `sql check=noise-tolerable`, `{{imu_cutoff}}`, `![[imu_sample_rate]]`, and a
+  mention of `[[overload_drop_oldest]]`;
+- `wiki/overload_drop_oldest.md`.
+
+It also contains the tank-planning notes `peak_flow`, `contact_time` (an open
+decision with `ready=pilot-results`), `tank_layout`, `baffle_factor`, and
+`tank_volume`. `examples/worked/src/lib.rs` supplies the matching Rust call
+sites: `decided!("imu_cutoff", Hertz(40.0))`,
+`decided!("overload_drop_oldest", Overload::DropOldest)`,
+`decided!("peak_flow", LitresPerSec(100.0))`,
+`open!("contact_time", assume: Minutes(30.0))`,
+`decided!("baffle_factor", 0.5)`, and
+`derive!("tank_volume", |flow, time, baffle| contact_volume(flow, time, baffle))`.
+
+Run the full test suite and CLI smoke checks from the repository root:
+
+```bash
+cargo test --workspace
+
+# Draft mode allows the provisional open decision and exits 0 when checks pass.
+cargo run -p decided-cli -- wiki check --draft
+
+# Release mode rejects provisional decisions and exits 1.
+cargo run -p decided-cli -- wiki check --release
+
+# Generate the graph and manifest under plans/decided-mvp/build/.
+cargo run -p decided-cli -- wiki graph
+cargo run -p decided-cli -- wiki manifest
+```
+
+The sample IMU evidence (`evidence/imu.csv`) uses far-future timestamps so the
+rolling 7-day and 30-day checks in the worked notes stay deterministic for
+local smoke runs. `sources.sql` also declares `pilot_runs` as an empty view
+before the expected 2027-03-15 pilot date, so the `pilot-results` ready query
+reports `WAITING` in the quickstart. Replace that view when real pilot rows are
+available; rows make the ready query report `READY` and make `wiki beads sync`
+propose a ready-query work item.
+
+To record acceptance explicitly:
+
+```bash
+cargo run -p decided-cli -- wiki accept imu_sample_rate
+cargo run -p decided-cli -- wiki accept imu_cutoff
+cargo run -p decided-cli -- wiki accept overload_drop_oldest
+```
+
+Acceptance locks the note content, the code value, and dependency hashes. Only
+`wiki accept` writes the lock file; closing a Beads item never accepts a
+decision.
+
+## Wiki note syntax
+
+Notes live in a flat `wiki/` directory as `<id>.md`. The filename stem is the
+note ID. IDs use ASCII letters, digits, and underscores and cannot start with a
+digit, so the same ID works as a SQL parameter (`$id`).
+
+- `[[x]]` is a mention of note `x`.
+- `![[x]]` means this note rests on `x` (a justification edge). Justification
+  graphs must be acyclic.
+- `{{id}}` in prose substitutes a code value by ID.
+- `$id` inside a `sql` block supplies a code value parameter by ID. `$as_of` is
+  the built-in check timestamp parameter. Prose uses `{{id}}`, never `$id`.
+- Notes never set values, name Rust variables, or contain file paths. Values
+  are owned by Rust code and discovered by scanning source files.
+- Unknown IDs in mentions, justification links, substitutions, SQL parameters,
+  or macro call sites fail validation.
+
+SQL fenced blocks are named `sql check=<name>` or `sql ready=<name>`:
+
+````markdown
+```sql check=rate-holds
+SELECT median(dt_us) FROM imu
+WHERE ts > $as_of::TIMESTAMP - INTERVAL 7 DAY
+HAVING count(*) = 0 OR median(dt_us) NOT BETWEEN 990 AND 1010
+```
+````
+
+Each block must contain exactly one read-only `SELECT` (or `WITH ... SELECT`)
+statement; multi-statement, mutating, and direct external-access queries are
+rejected. For a `check`, zero rows passes, any returned row fails, and a query
+or missing-data error fails. For a `ready`, returned rows mean `READY` (there is
+input to decide with) and zero rows mean `WAITING`.
+
+`sources.sql` declares the only external views available to queries using
+single `CREATE VIEW` statements. DuckDB executes with a temporary read-only
+database, locked configuration, external access disabled except for declared
+source paths, conservative defaults of `256MB` memory and `2` threads, and
+temporary storage disabled.
+
+## Macros and value types
+
+`Decided<T>` and `Open<T>` are transparent value carriers with a public
+`value` field, constructors, conversions, and serde support.
+
+- `decided!("id", value)` verifies `wiki/<id>.md` exists at compile time and
+  expands to `Decided::new(value)`. The repo's `examples/worked` crate uses this
+  for `imu_cutoff`, `overload_drop_oldest`, `peak_flow`, and `baffle_factor`.
+- `open!("id", assume: value)` verifies the note and produces an
+  `Open::new(value)`, marking the value provisional. It is used for
+  `contact_time`.
+- `derive!("id", |upstream_a, upstream_b| expression)` verifies the note,
+  passes each upstream binding's `.value` into the closure, wraps the result in
+  `Decided`, and records data-flow edges. The upstream parameters must name
+  `decided!`/`open!`/`derive!` bindings in scope.
+
+The proc macros locate notes with `DECIDED_WIKI_DIR` if set, otherwise `wiki/`
+resolved from the current directory or the package manifest's ancestors. The
+CLI source scanner uses `syn` to recover call sites, values, units, and
+data-flow edges on every run, so graph and manifest data cannot be stale.
+Directory scans skip hidden directories, `target`, `worktrees`, `plans`,
+`vendor`, `dist`, `node_modules`, and `tests/fixtures`.
+
+A decision note may have exactly one `decided!` site; duplicate sites are
+rejected, and callers can require explicit decision IDs with
+`--require-decided <id>`.
+
+## `wiki check` and status
+
+```text
+wiki check [--json] [--draft|--release]
+           [--wiki-dir <dir>] [--sources <path>] [--ledger <path>]
+```
+
+Defaults: `--wiki-dir wiki`, `--sources sources.sql`,
+`--ledger plans/decided-mvp/build/ledger.duckdb`, draft mode. `wiki check`
+loads and validates the wiki graph, runs a fresh source scan, uses manifest
+values for substitutions, SQL parameters, and lock hashing, executes every
+query, computes statuses, and appends every query result to the ledger.
+
+Statuses follow deterministic precedence:
+
+| Status | Meaning |
+| --- | --- |
+| `PROVISIONAL` | The note is open, or something it rests on/is computed from is `PROVISIONAL`. |
+| `FAIL` | Any SQL check for the note returned rows or could not run. |
+| `UNACCEPTED` | The note, code value, or dependency lock changed since acceptance. |
+| `SUSPECT` | A dependency the note rests on or is computed from is not `OK`. |
+| `OK` | Lock matches and all checks return no rows and dependencies are `OK`. |
+
+Draft mode permits provisional values. Release mode rejects any provisional
+decision and returns exit code `1`. Other exit codes are `0` for success and
+`2` for usage errors. Any check failure also yields exit code `1`. Reviews can
+use `--json` for the stable `CheckReport` shape.
+
+### Ledger
+
+Each run appends one row per query block to the DuckDB table `decided_ledger`
+in the configured ledger database (default
+`plans/decided-mvp/build/ledger.duckdb`). Rows are never updated or deleted;
+reruns append with a new `run_id` and `run_timestamp`. Columns record the note
+and check IDs, query kind (`check`/`ready`), result status, decision status,
+current git commit, and a content-derived data snapshot identifier over
+`sources.sql` and the files/globs it declares.
+
+### Acceptance locks
+
+Acceptance records are stored in a JSON lock file beside the ledger (default
+`plans/decided-mvp/build/acceptance-locks.json`) using schema
+`decided.acceptance-locks.v1`. A lock is a SHA-256 hash over the note content
+hash, the canonical code value hash, and sorted dependency hashes. Explicit
+`wiki accept <id> [--json] [--wiki-dir <dir>] [--sources <path>] [--ledger <path>]`
+is the only write path.
+
+## Graph and manifest outputs
+
+```text
+wiki graph    [--output <path>] [--artifact-root <dir>] [--wiki-dir <dir>] [--scan <path>]... [--require-decided <id>]...
+wiki manifest [--output <path>] [--artifact-root <dir>] [--wiki-dir <dir>] [--scan <path>]... [--require-decided <id>]...
+```
+
+Outputs default under `plans/decided-mvp/build/` (overridden by
+`DECIDED_ARTIFACT_ROOT` or `--artifact-root`):
+
+- `graph.json` (`decided.graph.v1`) — nodes for every note plus
+  `value_kind`/`code_site`, wiki edges (mentions, justification, prose
+  substitution, SQL parameter), and code `data_flow` edges.
+- `manifest.json` (`decided.manifest.v1`) — one entry per `decided!`, `open!`,
+  or `derive!` site with ID, kind, value, unit when present, code site, captured
+  expression/arguments, and upstream IDs.
+
+`--scan <path>` is repeatable for custom Rust source roots; the default is the
+current directory. Both commands validate the wiki graph and macro call sites
+before writing.
+
+## Beads runner usage
+
+```text
+wiki beads sync [--dry-run] [--json]
+                [--wiki-dir <dir>] [--sources <path>] [--ledger <path>] [--bd <path>]
+```
+
+`wiki beads sync` computes the same check/status report and reconciles work
+items through the real `bd` CLI adapter, or another `--bd`/`DECIDED_BD_BIN`
+binary. Use `--dry-run` to list planned actions without mutating Beads.
+
+- An `open!` decision (or note with a `ready` block) gets one `open-decision`
+  Bead carrying its note ID, `decided.dedup_key`, and a human acceptance gate
+  (`decided.human_acceptance_gate=true`). Closing it does not accept the note.
+- Failing SQL checks create/update `failed-check` Beads. The runner reports
+  failures and never rewrites or loosens wiki notes or SQL queries.
+- A `SUSPECT` decision creates/updates a `suspect-decision` Bead.
+- A ready query returning rows creates/updates a `ready-query` Bead.
+- Deduplication is keyed by `(note_id, issue_kind)` through metadata
+  `decided.note_id`, `decided.issue_kind`, and `decided.dedup_key`; reruns
+  update existing Beads and reopen closed Beads whose condition still exists
+  rather than creating duplicates.
+- Blocking dependencies are attached only where explicitly requested for
+  non-provisional work; provisional work stays unblocked.
+
+## Worked planning/status fixtures
+
+`tests/fixtures/planning_status/` mirrors the `SPEC.md` status propagation
+example. After accepting every note and revising `tank_layout`, `wiki check`
+reports:
+
+| Note | Status |
+| --- | --- |
+| `tank_layout` | `UNACCEPTED` |
+| `baffle_factor` | `SUSPECT` |
+| `tank_volume` | `SUSPECT` |
+| `contact_time` | `OK` |
+| `peak_flow` | `OK` |
+
+`tests/fixtures/open_decision/` mirrors the open-decision example with
+`open!("contact_time", assume: Minutes(30.0))`, `ready=pilot-results`, and
+`derive!("tank_volume", ...)`. After accepting every note, `contact_time` and
+`tank_volume` are `PROVISIONAL`, while `peak_flow`, `tank_layout`, and
+`baffle_factor` are `OK`; the ready query is `WAITING`. Draft check exits `0`
+and release check exits `1`.
+
+## Scope, out of scope, and open questions
+
+The MVP preserves the full input target `dw-uck` scope from `SPEC.md` and the
+requirements artifact: value types and macros, wiki parsing and graph
+validation, locked-down DuckDB execution, acceptance locks and status
+computation, `wiki check` plus append-only ledger, generated graph/manifest,
+open decisions and ready queries, deduplicating Beads runner, worked examples,
+docs, and tests. Nothing from the input target is silently dropped.
+
+Explicitly out of scope for the MVP:
+
+- Formal verifier integration (Verus, Kani, Lean, or translation-based
+  verification) and proof-obligation discharge for verified components such as
+  `LowPass` and `Queue`.
+- Choosing or integrating an external graph/sign-off tool (throughline,
+  Doorstop) or a version-control provenance layer such as DeltaDB.
+- Production UI/dashboard, Gantt chart rendering, or a full schedule engine
+  beyond generated graph/manifest and ready-query reporting.
+- Autonomous acceptance policy configuration beyond the default human-accepts
+  rule; changing lock rules or `sources.sql` requires human review.
+- Public-health/safety sign-off workflow beyond representing the policy; no
+  signature capture system is required.
+- Remote/multi-user deployment, cloud sources, or non-DuckDB SQL engines.
+
+Open questions retained from the requirements:
+
+- Keeping `![[ ]]` strict enough that `SUSPECT` stays meaningful; no automated
+  discovery of unrecorded wiring/fallback decisions is specified.
+- Hashing whole notes can cause re-acceptance over typo fixes; the MVP follows
+  SPEC rule 8 literally.
+- Verifier choice and external graph/provenance tooling are deferred.
+- CLI flag names/formats and DuckDB resource-limit values are implementation
+  choices documented above (`256MB`, `2` threads, temporary storage disabled).
+
+## Testing and verification
+
+`cargo test --workspace` runs the core library tests, macro compile-fail
+fixtures, CLI integration tests, worked-example tests, and end-to-end fixtures.
+Coverage includes parsing, macros/build checks, unknown IDs, justification
+cycles, SQL pass/fail/missing-data/error outcomes, DuckDB lockdown, lock/status
+transitions, ledger appends, graph/manifest output, ready queries, draft versus
+release behavior, and Beads runner deduplication and no-loosening behavior.

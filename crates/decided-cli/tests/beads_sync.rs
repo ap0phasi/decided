@@ -219,6 +219,8 @@ fn beads_sync_creates_issues_for_open_failed_suspect_ready_and_updates_deduped()
             lock_file: fixture.lock_file.clone(),
             root: fixture.base.clone(),
             values: QueryParams::new(),
+            source_roots: Vec::new(),
+            scan_sources: true,
             json: false,
         })
         .unwrap();
@@ -437,6 +439,8 @@ fn closing_a_deduped_bead_never_writes_or_changes_acceptance() {
         lock_file: fixture.lock_file.clone(),
         root: fixture.base.clone(),
         values: QueryParams::new(),
+        source_roots: Vec::new(),
+        scan_sources: true,
         json: false,
     };
     execute_accept(&accept_options).unwrap();

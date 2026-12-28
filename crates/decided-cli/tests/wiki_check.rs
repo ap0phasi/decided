@@ -337,4 +337,3 @@ fn check_validates_graph_and_accept_rejects_unknown_note() {
     let conflicting = fixture.check(&["--draft", "--release"]);
     assert_eq!(conflicting.status.code(), Some(2));
 }
-

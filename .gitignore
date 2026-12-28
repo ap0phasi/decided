@@ -11,3 +11,7 @@
 
 # Rust build output
 target/
+
+# Generated Decided ledger files
+*.duckdb
+*.duckdb.wal

@@ -1,0 +1,9 @@
+[package]
+name = "decided-worked-examples"
+version.workspace = true
+edition.workspace = true
+description = "Worked Rust call sites for the Decided MVP examples"
+publish = false
+
+[dependencies]
+decided = { workspace = true }

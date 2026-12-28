@@ -203,33 +203,37 @@ impl DecisionStatusInput {
 /// computed statuses.
 ///
 /// This is the direct precedence implementation used by [`StatusGraph`]:
-/// provisional propagation, then check failure, then lock mismatch
-/// (`UNACCEPTED`), then non-OK dependencies (`SUSPECT`), then `OK`.
+/// provisional propagation, then check failure, then own note/value lock
+/// mismatch (`UNACCEPTED`), then non-OK dependencies (`SUSPECT`), then stale
+/// dependency hashes (`UNACCEPTED`), then `OK`. A dependency-only lock hash
+/// change reports `SUSPECT` while the dependency itself is non-OK, matching
+/// the SPEC status example where revising `tank_layout` makes
+/// `baffle_factor` `SUSPECT`; if the dependency is healthy and only the
+/// recorded dependency hash is stale, re-acceptance is still required.
 #[must_use]
 pub fn compute_status(input: &DecisionStatusInput, dependency_statuses: &[Status]) -> Status {
-    let dependency_statuses = dependency_statuses.iter().copied();
-    if input.provisional
-        || dependency_statuses
-            .clone()
-            .any(|status| status == Status::Provisional)
-    {
+    let dependency_statuses: Vec<Status> = dependency_statuses.to_vec();
+    if input.provisional || dependency_statuses.contains(&Status::Provisional) {
         return Status::Provisional;
     }
     if input.check_failed {
         return Status::Fail;
     }
-    let lock_matches = match &input.accepted_lock {
-        Some(accepted) => accepted.matches(&input.current_lock),
-        None => false,
+    let Some(accepted) = &input.accepted_lock else {
+        return Status::Unaccepted;
     };
-    if !lock_matches {
+    let diff = accepted.diff(&input.current_lock);
+    if diff.note_changed || diff.value_changed {
         return Status::Unaccepted;
     }
     if dependency_statuses
-        .into_iter()
-        .any(|status| status != Status::Ok)
+        .iter()
+        .any(|status| *status != Status::Ok)
     {
         return Status::Suspect;
+    }
+    if !diff.dependency_changes.is_empty() || !diff.is_match() {
+        return Status::Unaccepted;
     }
     Status::Ok
 }

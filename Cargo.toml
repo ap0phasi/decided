@@ -4,6 +4,7 @@ members = [
     "crates/decided",
     "crates/decided-macros",
     "crates/decided-cli",
+    "examples/worked",
 ]
 exclude = [
     "crates/decided-macros/tests/fixtures/success",

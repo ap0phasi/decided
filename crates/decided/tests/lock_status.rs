@@ -453,6 +453,24 @@ fn graph_reports_unknown_dependencies_and_cycles() {
 }
 
 #[test]
+fn dependency_hash_change_is_suspect_while_dependency_unaccepted_then_unaccepted_when_healthy() {
+    let accepted_base = lock("layout v1", "layout", &[]);
+    let current_base = lock("layout v2", "layout", &[]);
+    let accepted_dependent = lock("baffle", "0.5", &[("tank_layout", &accepted_base.hash)]);
+    let current_dependent = lock("baffle", "0.5", &[("tank_layout", &current_base.hash)]);
+    let dependent_input = input(&current_dependent, Some(&accepted_dependent));
+
+    assert_eq!(
+        compute_status(&dependent_input, &[Status::Unaccepted]),
+        Status::Suspect
+    );
+    assert_eq!(
+        compute_status(&dependent_input, &[Status::Ok]),
+        Status::Unaccepted
+    );
+}
+
+#[test]
 fn status_serializes_with_spec_spelling() {
     assert_eq!(serde_json::to_string(&Status::Ok).unwrap(), "\"OK\"");
     assert_eq!(serde_json::to_string(&Status::Fail).unwrap(), "\"FAIL\"");
