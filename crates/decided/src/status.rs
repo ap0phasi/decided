@@ -1,10 +1,12 @@
 //! Decision status computation and draft/release policy.
 //!
-//! Status precedence is deterministic and matches the specification:
-//! `PROVISIONAL`, then `FAIL`, then `UNACCEPTED`, then `SUSPECT`, then `OK`.
-//! `PROVISIONAL` propagates from an `open!` value through every dependent
-//! decision, while `SUSPECT` propagates transitively from any dependency whose
-//! status is not `OK` (including `FAIL`, `UNACCEPTED`, and `SUSPECT`).
+//! Status precedence is deterministic and matches the specification, with an
+//! explicit proof-failure gate evaluated before provisional propagation:
+//! proof failure `FAIL`, then `PROVISIONAL`, then `FAIL` (SQL checks), then
+//! `UNACCEPTED`, then `SUSPECT`, then `OK`. `PROVISIONAL` propagates from an
+//! `open!` value through every dependent decision, while `SUSPECT` propagates
+//! transitively from any dependency whose status is not `OK` (including
+//! `FAIL`, `UNACCEPTED`, and `SUSPECT`).
 //!
 //! Draft builds allow provisional values; release builds reject any decision
 //! whose computed status is `PROVISIONAL`.
@@ -151,6 +153,10 @@ pub struct DecisionStatusInput {
     pub provisional: bool,
     /// True when any SQL check for this decision failed or could not run.
     pub check_failed: bool,
+    /// True when any proof obligation on this note is not `PASS`. Evaluated
+    /// before provisional propagation so proof failures always mark the note
+    /// `FAIL`, even when it also carries `open!` or `sql ready` inputs.
+    pub proof_failed: bool,
     /// Currently computed lock for the note, code value, and dependency hashes.
     pub current_lock: AcceptanceLock,
     /// Stored accepted lock, or `None` if the decision was never accepted.
@@ -167,6 +173,7 @@ impl DecisionStatusInput {
         Self {
             provisional: false,
             check_failed: false,
+            proof_failed: false,
             current_lock,
             accepted_lock,
             dependencies: Vec::new(),
@@ -180,10 +187,17 @@ impl DecisionStatusInput {
         self
     }
 
-    /// Mark whether any check failed.
+    /// Mark whether any SQL check failed.
     #[must_use]
     pub fn with_check_failed(mut self, check_failed: bool) -> Self {
         self.check_failed = check_failed;
+        self
+    }
+
+    /// Mark whether any proof obligation on this note failed freshness.
+    #[must_use]
+    pub fn with_proof_failed(mut self, proof_failed: bool) -> Self {
+        self.proof_failed = proof_failed;
         self
     }
 
@@ -203,9 +217,9 @@ impl DecisionStatusInput {
 /// computed statuses.
 ///
 /// This is the direct precedence implementation used by [`StatusGraph`]:
-/// provisional propagation, then check failure, then own note/value lock
-/// mismatch (`UNACCEPTED`), then non-OK dependencies (`SUSPECT`), then stale
-/// dependency hashes (`UNACCEPTED`), then `OK`. A dependency-only lock hash
+/// proof failure, then provisional propagation, then SQL check failure, then
+/// own note/value lock mismatch (`UNACCEPTED`), then non-OK dependencies
+/// (`SUSPECT`), then stale dependency hashes (`UNACCEPTED`), then `OK`. A dependency-only lock hash
 /// change reports `SUSPECT` while the dependency itself is non-OK, matching
 /// the SPEC status example where revising `tank_layout` makes
 /// `baffle_factor` `SUSPECT`; if the dependency is healthy and only the
@@ -213,6 +227,9 @@ impl DecisionStatusInput {
 #[must_use]
 pub fn compute_status(input: &DecisionStatusInput, dependency_statuses: &[Status]) -> Status {
     let dependency_statuses: Vec<Status> = dependency_statuses.to_vec();
+    if input.proof_failed {
+        return Status::Fail;
+    }
     if input.provisional || dependency_statuses.contains(&Status::Provisional) {
         return Status::Provisional;
     }

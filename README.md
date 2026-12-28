@@ -237,6 +237,16 @@ bytes, and directories recursively include all `.rs` files sorted by relative
 path. Missing or unreadable sources are deterministic proof failures. Stored
 freshness states are `PASS`, `FAIL`, `STALE`, and `MISSING`.
 
+`wiki check` reports per-note proof freshness (`PASS` when the stored pass hash
+matches, `FAIL` for a stored failure, `STALE` when inputs changed or became
+missing/unreadable, and `MISSING` when never run) without executing proof
+commands. Its JSON report includes a `proofs` list per note plus summary counts
+`proved`, `failed`, `stale`, and `missing`. Any non-`PASS` proof marks its note
+`FAIL` even when the note also has `open!` or `sql ready` input, makes
+`wiki check` exit `1` in draft and release modes, and propagates `SUSPECT` to
+dependents. Missing/unreadable stored source inputs report `STALE` after a
+stored pass, `FAIL` for a stored failure, and `MISSING` when never run.
+
 ## Graph and manifest outputs
 
 ```text
@@ -273,15 +283,18 @@ status).
 | --- | --- | --- |
 | Open decision (`open!` site or note with a `ready` block) | `open-decision: <id>` | `decided.human_acceptance_gate=true`, marked provisional; closing it does **not** accept the decision |
 | Any `sql check` fails on a note | `failed-check: <id>` | Reports the failure; the runner never rewrites or loosens wiki notes or SQL queries |
+| Any proof on a note is `FAIL`, `STALE`, or `MISSING` | `failed-proof: <id> <check>` | Reports note, check, result, and detail; has no human acceptance gate and never auto-accepts or loosens checks |
 | Note status is `SUSPECT` | `suspect-decision: <id>` | Points at the dependency chain that is not `OK` |
 | `sql ready` query returns rows | `ready-query: <id>` | Signals that input is available to make the decision |
 
 Each item is keyed by `(note_id, issue_kind)` and carries metadata
 `decided.note_id`, `decided.issue_kind`, `decided.dedup_key`,
 `decided.provisional`, and acceptance-gate fields, plus a `decided` label.
-Reruns create missing items, update changed ones, and reopen a closed Bead when
-its condition is still present, using the dedup key instead of creating a
-duplicate.
+`failed-proof` items additionally carry `decided.check_name` and
+`decided.proof_result`, and are keyed by
+`<note_id>:failed-proof:<check_name>`. Reruns create missing items, update
+changed ones, and reopen a closed Bead when its condition is still present,
+using the dedup key instead of creating a duplicate.
 
 ### Running sync
 
@@ -301,7 +314,7 @@ cron job, git hook, CI step, or Gas City order if you want it periodic.
 
 Does:
 
-- Reconciles the four item kinds above idempotently (create / update / reopen /
+- Reconciles the item kinds above idempotently (create / update / reopen /
   unchanged), and computes the status report first (appending ledger rows as
   `wiki check` does).
 - Attaches blocking dependencies only where explicitly requested for

@@ -25,6 +25,10 @@ pub const METADATA_HUMAN_GATE: &str = "decided.human_acceptance_gate";
 pub const METADATA_ACCEPTANCE_GATE: &str = "decided.acceptance_gate";
 /// Metadata key recording whether the work is provisional.
 pub const METADATA_PROVISIONAL: &str = "decided.provisional";
+/// Metadata key recording the proof check name for `failed-proof` issues.
+pub const METADATA_CHECK_NAME: &str = "decided.check_name";
+/// Metadata key recording the observed proof freshness result.
+pub const METADATA_PROOF_RESULT: &str = "decided.proof_result";
 
 /// Kind of work item derived from computed decision status and query output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -38,6 +42,8 @@ pub enum BeadIssueKind {
     SuspectDecision,
     /// A `sql ready` query that returned actionable rows.
     ReadyQuery,
+    /// A proof obligation whose stored freshness result is not `PASS`.
+    FailedProof,
 }
 
 impl BeadIssueKind {
@@ -49,6 +55,7 @@ impl BeadIssueKind {
             Self::FailedCheck => "failed-check",
             Self::SuspectDecision => "suspect-decision",
             Self::ReadyQuery => "ready-query",
+            Self::FailedProof => "failed-proof",
         }
     }
 
@@ -60,6 +67,7 @@ impl BeadIssueKind {
             "failed-check" => Some(Self::FailedCheck),
             "suspect-decision" => Some(Self::SuspectDecision),
             "ready-query" => Some(Self::ReadyQuery),
+            "failed-proof" => Some(Self::FailedProof),
             _ => None,
         }
     }
@@ -78,6 +86,9 @@ pub struct BeadKey {
     pub note_id: String,
     /// Kind of work item.
     pub issue_kind: BeadIssueKind,
+    /// Proof check name for `failed-proof` items; `None` for all other kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_name: Option<String>,
 }
 
 impl BeadKey {
@@ -87,13 +98,38 @@ impl BeadKey {
         Self {
             note_id: note_id.into(),
             issue_kind,
+            check_name: None,
         }
     }
 
-    /// Stable string form (`<note_id>:<issue_kind>`).
+    /// Construct a proof-specific key for a `failed-proof` work item.
+    #[must_use]
+    pub fn for_failed_proof(note_id: impl Into<String>, check_name: impl Into<String>) -> Self {
+        Self::new(note_id, BeadIssueKind::FailedProof).with_check_name(check_name)
+    }
+
+    /// Attach a proof check name to this key.
+    #[must_use]
+    pub fn with_check_name(mut self, check_name: impl Into<String>) -> Self {
+        self.check_name = Some(check_name.into());
+        self
+    }
+
+    /// Stable string form (`<note_id>:<issue_kind>` for existing kinds, and
+    /// `<note_id>:failed-proof:<check_name>` for `failed-proof` items).
     #[must_use]
     pub fn dedup_key(&self) -> String {
-        format!("{}:{}", self.note_id, self.issue_kind.as_str())
+        match (&self.issue_kind, &self.check_name) {
+            (BeadIssueKind::FailedProof, Some(check_name)) => {
+                format!(
+                    "{}:{}:{}",
+                    self.note_id,
+                    self.issue_kind.as_str(),
+                    check_name
+                )
+            }
+            _ => format!("{}:{}", self.note_id, self.issue_kind.as_str()),
+        }
     }
 }
 
@@ -233,6 +269,9 @@ impl BeadIssue {
             METADATA_PROVISIONAL.to_string(),
             self.provisional.to_string(),
         );
+        if let Some(check_name) = &self.key.check_name {
+            metadata.insert(METADATA_CHECK_NAME.to_string(), check_name.clone());
+        }
         metadata
     }
 }
@@ -288,7 +327,20 @@ impl BeadRecord {
             .metadata
             .get(METADATA_ISSUE_KIND)
             .and_then(|value| BeadIssueKind::parse(value))?;
-        Some(BeadKey::new(note_id.clone(), kind))
+        let mut key = BeadKey::new(note_id.clone(), kind);
+        if kind == BeadIssueKind::FailedProof {
+            let check_name = self.metadata.get(METADATA_CHECK_NAME).cloned().or_else(|| {
+                self.metadata.get(METADATA_DEDUP_KEY).and_then(|dedup| {
+                    dedup
+                        .strip_prefix(&format!("{note_id}:failed-proof:"))
+                        .map(str::to_string)
+                })
+            });
+            if let Some(check_name) = check_name {
+                key = key.with_check_name(check_name);
+            }
+        }
+        Some(key)
     }
 
     /// Whether the Bead is closed.

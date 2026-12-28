@@ -240,6 +240,17 @@ fn status_precedence_is_deterministic() {
         Status::Provisional
     );
 
+    // Proof failure is evaluated before provisional propagation and overrides
+    // open!/ready provisional state as well as SQL check failures.
+    let proof_failed = input(&current, None)
+        .with_proof_failed(true)
+        .with_provisional(true)
+        .with_check_failed(true);
+    assert_eq!(
+        compute_status(&proof_failed, &[Status::Provisional]),
+        Status::Fail
+    );
+
     let failed = input(&current, None).with_check_failed(true);
     assert_eq!(compute_status(&failed, &[]), Status::Fail);
     assert_eq!(compute_status(&failed, &[Status::Unaccepted]), Status::Fail);

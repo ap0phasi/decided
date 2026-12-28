@@ -25,7 +25,7 @@ use decided::lock::{
     DEFAULT_LOCK_FILE_NAME,
 };
 use decided::manifest::{Manifest, ManifestError};
-use decided::proof::proof_lock_path;
+use decided::proof::{proof_lock_path, ProofError, ProofLockFile, ProofResult};
 use decided::scan::{scan_roots, ScanError, SourceScan};
 use decided::status::{
     enforce_build_mode, BuildMode, DecisionStatusInput, Status, StatusError, StatusGraph,
@@ -136,7 +136,18 @@ pub struct QueryReport {
     pub detail: Option<String>,
 }
 
-/// Computed status and query results for one note.
+/// Proof freshness result for one `proof check=` block on a note.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProofReport {
+    /// Proof check name from the note fence header.
+    pub name: String,
+    /// Freshness result computed from stored proof locks without execution.
+    pub result: ProofResult,
+    /// Optional freshness or stored-run diagnostic detail.
+    pub detail: Option<String>,
+}
+
+/// Computed status, query results, and proof freshness for one note.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteCheckReport {
     /// Note ID.
@@ -145,6 +156,9 @@ pub struct NoteCheckReport {
     pub status: Status,
     /// Query results in source order.
     pub queries: Vec<QueryReport>,
+    /// Proof freshness results in source order.
+    #[serde(default)]
+    pub proofs: Vec<ProofReport>,
 }
 
 /// Stable machine-readable report returned by `wiki check`.
@@ -181,6 +195,18 @@ pub struct CheckReport {
     pub release_rejected: Vec<String>,
     /// Number of `sql check` blocks that failed.
     pub check_failures: usize,
+    /// Number of proof blocks whose freshness result is `PASS`.
+    #[serde(default)]
+    pub proved: usize,
+    /// Number of proof blocks whose freshness result is `FAIL`.
+    #[serde(default)]
+    pub failed: usize,
+    /// Number of proof blocks whose freshness result is `STALE`.
+    #[serde(default)]
+    pub stale: usize,
+    /// Number of proof blocks whose freshness result is `MISSING`.
+    #[serde(default)]
+    pub missing: usize,
 }
 
 impl CheckReport {
@@ -188,7 +214,12 @@ impl CheckReport {
     /// provisional decision, otherwise 0.
     #[must_use]
     pub fn exit_code(&self) -> u8 {
-        if self.check_failures > 0 || !self.release_rejected.is_empty() {
+        if self.check_failures > 0
+            || self.failed > 0
+            || self.stale > 0
+            || self.missing > 0
+            || !self.release_rejected.is_empty()
+        {
             1
         } else {
             0
@@ -246,15 +277,33 @@ impl CheckReport {
                     }
                 }
             }
+            for proof in &note.proofs {
+                match &proof.detail {
+                    Some(detail) if !detail.is_empty() => {
+                        let _ = writeln!(
+                            &mut output,
+                            "  proof {}: {} ({detail})",
+                            proof.name, proof.result
+                        );
+                    }
+                    _ => {
+                        let _ = writeln!(&mut output, "  proof {}: {}", proof.name, proof.result);
+                    }
+                }
+            }
         }
         let total_queries: usize = self.notes.iter().map(|note| note.queries.len()).sum();
         let _ = writeln!(
             &mut output,
-            "summary: notes={} queries={} check_failures={} release_rejected={}",
+            "summary: notes={} queries={} check_failures={} release_rejected={} proved={} failed={} stale={} missing={}",
             self.notes.len(),
             total_queries,
             self.check_failures,
-            self.release_rejected.len()
+            self.release_rejected.len(),
+            self.proved,
+            self.failed,
+            self.stale,
+            self.missing
         );
         if !self.release_rejected.is_empty() {
             let _ = writeln!(
@@ -280,6 +329,8 @@ pub enum CheckError {
     Ledger(LedgerError),
     /// Acceptance lock file error.
     Lock(LockFileError),
+    /// Proof lock file or proof freshness error.
+    Proof(ProofError),
     /// Status computation error.
     Status(StatusError),
     /// Requested note ID is not in the wiki.
@@ -313,6 +364,7 @@ impl fmt::Display for CheckError {
             Self::Db(error) => write!(f, "{error}"),
             Self::Ledger(error) => write!(f, "{error}"),
             Self::Lock(error) => write!(f, "{error}"),
+            Self::Proof(error) => write!(f, "{error}"),
             Self::Status(error) => write!(f, "{error}"),
             Self::UnknownNote(id) => write!(f, "unknown wiki note `{id}`"),
             Self::Json(error) => write!(f, "JSON error: {error}"),
@@ -361,6 +413,12 @@ impl From<LedgerError> for CheckError {
 impl From<LockFileError> for CheckError {
     fn from(value: LockFileError) -> Self {
         Self::Lock(value)
+    }
+}
+
+impl From<ProofError> for CheckError {
+    fn from(value: ProofError) -> Self {
+        Self::Proof(value)
     }
 }
 
@@ -474,6 +532,19 @@ fn build_graph_with_scan(
     }
 }
 
+fn proof_root_for_check(wiki_dir: &Path, fallback_root: &Path) -> PathBuf {
+    match wiki_dir.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() && parent != Path::new(".") => {
+            if parent.is_absolute() || wiki_dir.exists() {
+                parent.to_path_buf()
+            } else {
+                fallback_root.join(parent)
+            }
+        }
+        _ => fallback_root.to_path_buf(),
+    }
+}
+
 /// Run `wiki check` with explicit options.
 pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> {
     let wiki = Wiki::load_dir(&options.wiki_dir)?;
@@ -485,6 +556,8 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
 
     let current_locks = compute_current_locks(&wiki, &graph, &merged_values);
     let lock_file = LockFile::load_or_default(&options.lock_file)?;
+    let proof_lock_file = ProofLockFile::load_or_default(&options.proof_lock_file)?;
+    let proof_root = proof_root_for_check(&options.wiki_dir, &options.root);
 
     let run_timestamp = options
         .run_timestamp
@@ -532,8 +605,14 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
 
     let open_decisions: Vec<String> = provisional_ids.iter().cloned().collect();
     let mut queries_by_note: BTreeMap<String, Vec<QueryReport>> = BTreeMap::new();
+    let mut proofs_by_note: BTreeMap<String, Vec<ProofReport>> = BTreeMap::new();
     let mut check_failed: BTreeSet<String> = BTreeSet::new();
+    let mut proof_failed: BTreeSet<String> = BTreeSet::new();
     let mut check_failures = 0usize;
+    let mut proved = 0usize;
+    let mut failed = 0usize;
+    let mut stale = 0usize;
+    let mut missing = 0usize;
 
     for (note_id, note) in &wiki.notes {
         let mut queries = Vec::new();
@@ -574,6 +653,33 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
             });
         }
         queries_by_note.insert(note_id.clone(), queries);
+
+        let mut proofs = Vec::new();
+        for block in &note.proof_blocks {
+            let (result, detail) =
+                proof_lock_file.freshness_with_detail(note_id, block, &proof_root);
+            match result {
+                ProofResult::Pass => proved += 1,
+                ProofResult::Fail => {
+                    failed += 1;
+                    proof_failed.insert(note_id.clone());
+                }
+                ProofResult::Stale => {
+                    stale += 1;
+                    proof_failed.insert(note_id.clone());
+                }
+                ProofResult::Missing => {
+                    missing += 1;
+                    proof_failed.insert(note_id.clone());
+                }
+            }
+            proofs.push(ProofReport {
+                name: block.name.clone(),
+                result,
+                detail,
+            });
+        }
+        proofs_by_note.insert(note_id.clone(), proofs);
     }
 
     let mut status_graph = StatusGraph::new();
@@ -591,6 +697,7 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
         }
         let accepted = lock_file.record(note_id).map(|record| record.lock.clone());
         let input = DecisionStatusInput::new(current_locks[note_id].clone(), accepted)
+            .with_proof_failed(proof_failed.contains(note_id))
             .with_provisional(provisional_ids.contains(note_id))
             .with_check_failed(check_failed.contains(note_id))
             .with_dependencies(dependencies);
@@ -606,6 +713,7 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
     let mut ledger_rows = Vec::new();
     for note_id in wiki.notes.keys() {
         let queries = queries_by_note.remove(note_id).unwrap_or_default();
+        let proofs = proofs_by_note.remove(note_id).unwrap_or_default();
         let status = statuses.get(note_id).copied().unwrap_or(Status::Unaccepted);
         for query in &queries {
             ledger_rows.push(LedgerRow {
@@ -625,6 +733,7 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
             note_id: note_id.clone(),
             status,
             queries,
+            proofs,
         });
     }
 
@@ -646,6 +755,10 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
         open_decisions,
         release_rejected,
         check_failures,
+        proved,
+        failed,
+        stale,
+        missing,
     })
 }
 

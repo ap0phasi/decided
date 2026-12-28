@@ -11,8 +11,9 @@ use std::path::PathBuf;
 
 use decided::beads::{
     sync_beads, BdAdapter, BeadError, BeadIssue, BeadIssueKind, BeadIssueResult, BeadKey,
-    BeadSyncOptions,
+    BeadSyncOptions, METADATA_CHECK_NAME, METADATA_PROOF_RESULT,
 };
+use decided::proof::ProofResult;
 use decided::status::Status;
 use serde::{Deserialize, Serialize};
 
@@ -234,6 +235,40 @@ pub fn issues_from_check_report(report: &CheckReport) -> Vec<BeadIssue> {
                         .with_human_acceptance_gate(false)
                         .with_provisional(note.status == Status::Provisional)
                         .with_label("decided"),
+                );
+            }
+        }
+
+        for proof in &note.proofs {
+            if proof.result == ProofResult::Pass {
+                continue;
+            }
+            let key = BeadKey::for_failed_proof(note.note_id.clone(), proof.name.clone());
+            if seen.insert(key.clone()) {
+                let detail = proof.detail.as_deref().unwrap_or("no detail recorded");
+                let description = format!(
+                    "Proof check `{}` for note `{}` is {} (not PASS).\n\nStatus: {}\n\n- note `{}`\n- check `{}`\n- result `{}`\n- detail: {}\n\nRun `wiki prove` after fixing the underlying issue. Do not loosen or bypass the proof command or its sources; proof failures are reported as work items.\n",
+                    proof.name,
+                    note.note_id,
+                    proof.result,
+                    note.status,
+                    note.note_id,
+                    proof.name,
+                    proof.result,
+                    detail
+                );
+                issues.push(
+                    BeadIssue::new(
+                        key,
+                        format!("Failed proof: {} ({})", note.note_id, proof.name),
+                        description,
+                    )
+                    .with_issue_type("task")
+                    .with_human_acceptance_gate(false)
+                    .with_provisional(note.status == Status::Provisional)
+                    .with_label("decided")
+                    .with_metadata(METADATA_CHECK_NAME, proof.name.clone())
+                    .with_metadata(METADATA_PROOF_RESULT, proof.result.as_str()),
                 );
             }
         }

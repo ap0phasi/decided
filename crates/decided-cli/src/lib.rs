@@ -27,7 +27,7 @@ pub use beads::{
 pub use check::{
     compute_current_locks, derive_lock_file, derive_proof_lock_file, detect_git_commit,
     execute_accept, execute_check, AcceptOptions, AcceptReport, CheckError, CheckOptions,
-    CheckReport, NoteCheckReport, QueryReport,
+    CheckReport, NoteCheckReport, ProofReport, QueryReport,
 };
 pub use prove::{
     execute_prove, proof_execution_root, ProofRunReport, ProveError, ProveOptions, ProveReport,

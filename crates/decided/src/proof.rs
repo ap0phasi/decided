@@ -256,15 +256,36 @@ impl ProofLockFile {
     /// hashed or whose hash changed becomes `STALE`; no record is `MISSING`.
     #[must_use]
     pub fn freshness(&self, note_id: &str, block: &ProofBlock, root: &Path) -> ProofResult {
+        self.freshness_with_detail(note_id, block, root).0
+    }
+
+    /// Compute proof freshness together with a human-readable freshness
+    /// detail for non-passing or changed inputs. Commands are never executed.
+    #[must_use]
+    pub fn freshness_with_detail(
+        &self,
+        note_id: &str,
+        block: &ProofBlock,
+        root: &Path,
+    ) -> (ProofResult, Option<String>) {
         match self.record(note_id, &block.name) {
-            None => ProofResult::Missing,
+            None => (ProofResult::Missing, None),
             Some(record) => match record.result {
-                ProofResult::Fail => ProofResult::Fail,
+                ProofResult::Fail => (ProofResult::Fail, record.detail.clone()),
                 ProofResult::Pass => match compute_proof_input_hash(block, root) {
-                    Ok(hash) if hash == record.input_hash => ProofResult::Pass,
-                    _ => ProofResult::Stale,
+                    Ok(hash) if hash == record.input_hash => {
+                        (ProofResult::Pass, record.detail.clone())
+                    }
+                    Ok(_) => (
+                        ProofResult::Stale,
+                        Some("proof inputs changed since the last recorded pass".to_string()),
+                    ),
+                    Err(error) => (
+                        ProofResult::Stale,
+                        Some(format!("proof input error: {error}")),
+                    ),
                 },
-                other => other,
+                other => (other, record.detail.clone()),
             },
         }
     }

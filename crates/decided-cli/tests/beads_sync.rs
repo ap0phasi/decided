@@ -498,3 +498,182 @@ fn failed_check_work_is_reported_without_rewriting_notes_or_queries() {
     );
     assert!(!fixture.lock_file.exists());
 }
+
+#[test]
+fn failed_proofs_map_dedup_reopen_update_and_never_auto_accept() {
+    let fixture = Fixture::new("failed-proof");
+    fs::create_dir_all(fixture.base.join("src")).unwrap();
+    fs::write(fixture.base.join("src/lib.rs"), "pub fn checked() {}\n").unwrap();
+    let note = "Proof claim.\n\n\
+                ```proof check=claim-holds\n\
+                component = crate::checked\n\
+                harness = claim_holds\n\
+                sources = src/lib.rs\n\
+                command = true\n\
+                ```\n";
+    fixture.write_note("verified_claim", note);
+    fixture.write_note("dependent", "Rests on ![[verified_claim]].\n");
+
+    let accept_options = AcceptOptions {
+        note_id: "dependent".to_string(),
+        wiki_dir: fixture.wiki.clone(),
+        lock_file: fixture.lock_file.clone(),
+        root: fixture.base.clone(),
+        values: QueryParams::new(),
+        source_roots: Vec::new(),
+        scan_sources: true,
+        json: false,
+    };
+    execute_accept(&accept_options).unwrap();
+    let acceptance_before = fs::read(&fixture.lock_file).unwrap();
+    let note_before = fs::read_to_string(fixture.wiki.join("verified_claim.md")).unwrap();
+    let sources_before = fs::read_to_string(&fixture.sources).unwrap();
+
+    // No proof lock yet: MISSING maps to one failed-proof item without
+    // touching acceptance locks, wiki notes, or SQL sources.
+    let first = fixture.sync(&["--json"]);
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let first_report = parse_report(&first);
+    let proof_key = BeadKey::for_failed_proof("verified_claim", "claim-holds");
+    let proof_issue = first_report
+        .issues
+        .iter()
+        .find(|issue| issue.key == proof_key)
+        .expect("failed-proof issue");
+    assert_eq!(proof_issue.action, BeadAction::Created);
+    assert!(proof_issue.bead_id.is_some());
+    assert_eq!(fixture.command_count("create"), 2);
+    let log = fixture.log();
+    assert!(
+        log.contains("verified_claim:failed-proof:claim-holds"),
+        "{log}"
+    );
+    assert!(log.contains("decided.check_name"), "{log}");
+    assert!(log.contains("decided.proof_result"), "{log}");
+    assert!(log.contains("MISSING"), "{log}");
+    assert!(log.contains("claim-holds"), "{log}");
+    assert!(log.contains("verified_claim"), "{log}");
+    assert_eq!(fs::read(&fixture.lock_file).unwrap(), acceptance_before);
+    assert_eq!(
+        fs::read_to_string(fixture.wiki.join("verified_claim.md")).unwrap(),
+        note_before
+    );
+    assert_eq!(
+        fs::read_to_string(&fixture.sources).unwrap(),
+        sources_before
+    );
+
+    // Rerun against a closed existing Bead with the same dedup key: reopen and
+    // update the same Bead, never create a duplicate.
+    let proof_metadata = BTreeMap::from([
+        ("decided.note_id".to_string(), "verified_claim".to_string()),
+        ("decided.issue_kind".to_string(), "failed-proof".to_string()),
+        (
+            "decided.dedup_key".to_string(),
+            "verified_claim:failed-proof:claim-holds".to_string(),
+        ),
+        ("decided.check_name".to_string(), "claim-holds".to_string()),
+        ("decided.proof_result".to_string(), "MISSING".to_string()),
+    ]);
+    let closed_existing = serde_json::json!([
+        {
+            "id": "bd-proof-existing",
+            "status": "closed",
+            "title": "old",
+            "description": "old",
+            "issue_type": "task",
+            "priority": 2,
+            "metadata": proof_metadata
+        }
+    ]);
+    fs::write(
+        &fixture.bd_list,
+        serde_json::to_string_pretty(&closed_existing).unwrap(),
+    )
+    .unwrap();
+    fixture.clear_log();
+    let reopened = fixture.sync(&["--json"]);
+    assert_eq!(reopened.status.code(), Some(0));
+    let reopened_report = parse_report(&reopened);
+    let reopened_issue = reopened_report
+        .issues
+        .iter()
+        .find(|issue| issue.key == proof_key)
+        .expect("failed-proof issue");
+    assert_eq!(reopened_issue.action, BeadAction::Reopened);
+    assert_eq!(reopened_issue.bead_id.as_deref(), Some("bd-proof-existing"));
+    assert_eq!(fixture.command_count("reopen"), 1);
+    assert_eq!(
+        reopened_report
+            .issues
+            .iter()
+            .filter(|issue| issue.key == proof_key)
+            .count(),
+        1
+    );
+
+    // Flip the proof lock to FAIL through `wiki prove`; rerun updates the same
+    // open Bead with FAIL result and detail, still without duplicating or
+    // accepting anything.
+    let failing_note = note.replace("command = true", "command = exit 7");
+    fixture.write_note("verified_claim", &failing_note);
+    let prove = Command::new(env!("CARGO_BIN_EXE_wiki"))
+        .args(["prove", "--wiki-dir"])
+        .arg(&fixture.wiki)
+        .arg("--ledger")
+        .arg(&fixture.ledger)
+        .output()
+        .expect("run wiki prove");
+    assert_eq!(prove.status.code(), Some(1));
+    let proof_lock_path = fixture.ledger.parent().unwrap().join("proof-locks.json");
+    let proof_lock_before = fs::read(&proof_lock_path).unwrap();
+    let acceptance_after_prove = fs::read(&fixture.lock_file).unwrap();
+    assert_eq!(acceptance_after_prove, acceptance_before);
+    let note_fail_before = fs::read_to_string(fixture.wiki.join("verified_claim.md")).unwrap();
+
+    let open_existing = serde_json::json!([
+        {
+            "id": "bd-proof-existing",
+            "status": "open",
+            "title": "old",
+            "description": "old",
+            "issue_type": "task",
+            "priority": 2,
+            "metadata": proof_metadata
+        }
+    ]);
+    fs::write(
+        &fixture.bd_list,
+        serde_json::to_string_pretty(&open_existing).unwrap(),
+    )
+    .unwrap();
+    fixture.clear_log();
+    let updated = fixture.sync(&["--json"]);
+    assert_eq!(updated.status.code(), Some(0));
+    let updated_report = parse_report(&updated);
+    let updated_issue = updated_report
+        .issues
+        .iter()
+        .find(|issue| issue.key == proof_key)
+        .expect("failed-proof issue");
+    assert_eq!(updated_issue.action, BeadAction::Updated);
+    assert_eq!(updated_issue.bead_id.as_deref(), Some("bd-proof-existing"));
+    let update_log = fixture.log();
+    assert!(update_log.contains("FAIL"), "{update_log}");
+    assert!(update_log.contains("exit status: 7"), "{update_log}");
+    assert!(
+        update_log.contains("verified_claim:failed-proof:claim-holds"),
+        "{update_log}"
+    );
+    assert_eq!(fs::read(&proof_lock_path).unwrap(), proof_lock_before);
+    assert_eq!(fs::read(&fixture.lock_file).unwrap(), acceptance_before);
+    assert_eq!(
+        fs::read_to_string(fixture.wiki.join("verified_claim.md")).unwrap(),
+        note_fail_before
+    );
+}
