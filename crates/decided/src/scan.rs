@@ -246,6 +246,10 @@ where
         .into_iter()
         .map(|root| root.as_ref().to_path_buf())
         .collect();
+    let explicit_roots: BTreeSet<PathBuf> = roots
+        .iter()
+        .map(|root| root.canonicalize().unwrap_or_else(|_| root.clone()))
+        .collect();
     let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
     for root in &roots {
         let metadata = fs::metadata(root).map_err(|err| ScanError::Io {
@@ -261,7 +265,7 @@ where
                 files.push((root.clone(), display));
             }
         } else if metadata.is_dir() {
-            collect_rust_files(root, root, &mut files)?;
+            collect_rust_files(root, root, &explicit_roots, &mut files)?;
         }
     }
     files.sort_by(|left, right| left.1.cmp(&right.1));
@@ -317,6 +321,7 @@ where
 fn collect_rust_files(
     root: &Path,
     dir: &Path,
+    explicit_roots: &BTreeSet<PathBuf>,
     files: &mut Vec<(PathBuf, PathBuf)>,
 ) -> Result<(), ScanError> {
     let mut entries: Vec<fs::DirEntry> = fs::read_dir(dir)
@@ -347,7 +352,13 @@ fn collect_rust_files(
             if should_skip_dir(&name, &relative) {
                 continue;
             }
-            collect_rust_files(root, &path, files)?;
+            if path.join("wiki").is_dir() {
+                let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+                if !explicit_roots.contains(&canonical) {
+                    continue;
+                }
+            }
+            collect_rust_files(root, &path, explicit_roots, files)?;
         } else if file_type.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("rs")
         {
             files.push((path, relative));

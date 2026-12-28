@@ -476,3 +476,176 @@ fn graph_manifest_cli_emits_admissible_ranges() {
         serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
     assert_eq!(manifest_json["admissible_ranges"], expected);
 }
+
+#[test]
+fn nested_wiki_isolated_from_root_scans_and_visible_to_example_scans() {
+    let fixture = Fixture::new("nested-wiki");
+    fixture.standard_wiki();
+    fixture.write(
+        "wiki/tank_volume.md",
+        "Derived tank volume.\n\n```sql check=always-ok\nSELECT * FROM t WHERE x <> 1\n```\n",
+    );
+    let base = fixture.base.to_str().unwrap();
+    let wiki = fixture.wiki.to_str().unwrap();
+    let baseline_graph = fixture.base.join("baseline-graph.json");
+    let baseline_manifest = fixture.base.join("baseline-manifest.json");
+
+    let graph_before = fixture.command(&[
+        "graph",
+        "--wiki-dir",
+        wiki,
+        "--scan",
+        base,
+        "--output",
+        baseline_graph.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        graph_before.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&graph_before.stderr)
+    );
+    let manifest_before = fixture.command(&[
+        "manifest",
+        "--wiki-dir",
+        wiki,
+        "--scan",
+        base,
+        "--output",
+        baseline_manifest.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        manifest_before.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&manifest_before.stderr)
+    );
+    let check_before_output = fixture.command(&[
+        "check",
+        "--json",
+        "--draft",
+        "--wiki-dir",
+        wiki,
+        "--sources",
+        fixture.sources.to_str().unwrap(),
+        "--ledger",
+        fixture.ledger.to_str().unwrap(),
+    ]);
+    let check_before: CheckReport = parse_json_report(&check_before_output);
+    let graph_before_bytes = fs::read(&baseline_graph).unwrap();
+    let manifest_before_bytes = fs::read(&baseline_manifest).unwrap();
+
+    fixture.write(
+        "examples/microgrid/wiki/nested_only.md",
+        "Nested example note.\n",
+    );
+    fixture.write(
+        "examples/microgrid/src/lib.rs",
+        "pub fn nested() {\n\
+         \x20   let nested = decided!(\"nested_only\", LitresPerSec(42.0));\n\
+         }\n",
+    );
+
+    let graph_after = fixture.base.join("after-graph.json");
+    let graph_after_output = fixture.command(&[
+        "graph",
+        "--wiki-dir",
+        wiki,
+        "--scan",
+        base,
+        "--output",
+        graph_after.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        graph_after_output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&graph_after_output.stderr)
+    );
+    assert_eq!(fs::read(&graph_after).unwrap(), graph_before_bytes);
+
+    let manifest_after = fixture.base.join("after-manifest.json");
+    let manifest_after_output = fixture.command(&[
+        "manifest",
+        "--wiki-dir",
+        wiki,
+        "--scan",
+        base,
+        "--output",
+        manifest_after.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        manifest_after_output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&manifest_after_output.stderr)
+    );
+    assert_eq!(fs::read(&manifest_after).unwrap(), manifest_before_bytes);
+    let manifest_json: Value =
+        serde_json::from_str(&fs::read_to_string(&manifest_after).unwrap()).unwrap();
+    assert_eq!(manifest_json["entries"].as_array().unwrap().len(), 3);
+
+    let check_after_output = fixture.command(&[
+        "check",
+        "--json",
+        "--draft",
+        "--wiki-dir",
+        wiki,
+        "--sources",
+        fixture.sources.to_str().unwrap(),
+        "--ledger",
+        fixture.ledger.to_str().unwrap(),
+    ]);
+    let check_after: CheckReport = parse_json_report(&check_after_output);
+    assert_eq!(check_after.notes, check_before.notes);
+    assert_eq!(check_after.statuses, check_before.statuses);
+    assert_eq!(check_after.open_decisions, check_before.open_decisions);
+    assert_eq!(check_after.check_failures, check_before.check_failures);
+
+    let nested = fixture.base.join("examples/microgrid");
+    let nested_graph = fixture.base.join("nested-graph.json");
+    let nested_graph_output = fixture.command(&[
+        "graph",
+        "--wiki-dir",
+        nested.join("wiki").to_str().unwrap(),
+        "--scan",
+        nested.to_str().unwrap(),
+        "--output",
+        nested_graph.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        nested_graph_output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&nested_graph_output.stderr)
+    );
+    let nested_graph_json: Value =
+        serde_json::from_str(&fs::read_to_string(&nested_graph).unwrap()).unwrap();
+    let nodes = nested_graph_json["nodes"].as_array().unwrap();
+    assert!(nodes.iter().any(|node| {
+        node["id"] == "nested_only"
+            && node["code_site"]["file"] == "src/lib.rs"
+            && node["code_site"]["line"] == 2
+    }));
+
+    let nested_manifest = fixture.base.join("nested-manifest.json");
+    let nested_manifest_output = fixture.command(&[
+        "manifest",
+        "--wiki-dir",
+        nested.join("wiki").to_str().unwrap(),
+        "--scan",
+        nested.to_str().unwrap(),
+        "--output",
+        nested_manifest.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        nested_manifest_output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&nested_manifest_output.stderr)
+    );
+    let nested_manifest_json: Value =
+        serde_json::from_str(&fs::read_to_string(&nested_manifest).unwrap()).unwrap();
+    assert_eq!(nested_manifest_json["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(nested_manifest_json["entries"][0]["id"], "nested_only");
+}

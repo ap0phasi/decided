@@ -29,44 +29,82 @@ pub(crate) fn validate_note_id(id: &str) -> Result<(), String> {
 /// Resolve the wiki root.
 ///
 /// `DECIDED_WIKI_DIR` overrides the default `wiki/`. Absolute values are used
-/// directly. Relative values are resolved against the current directory, then
-/// the package manifest directory and its ancestors, so workspace builds can
-/// find the workspace-level `wiki/` directory regardless of the crate being
-/// compiled. If no candidate exists yet, the first candidate is returned so
-/// diagnostics point at a concrete expected path.
+/// directly. Relative override values and the default are resolved for
+/// nested examples as follows:
+///
+/// 1. When `DECIDED_WIKI_DIR` is set to a relative path, resolve it against the
+///    current directory, then the package manifest directory and its ancestors,
+///    preserving the existing override behavior.
+/// 2. Otherwise walk up from `CARGO_MANIFEST_DIR` and choose the nearest
+///    ancestor containing `wiki/`, so a nested example resolves its own wiki
+///    while root crates resolve the workspace wiki.
+/// 3. If no candidate exists yet, fall back to the cwd-based candidate (then
+///    the manifest directory candidate) so diagnostics point at a concrete
+///    expected path.
 pub(crate) fn resolve_wiki_root() -> PathBuf {
-    let raw = env::var_os("DECIDED_WIKI_DIR")
+    let override_dir = env::var_os("DECIDED_WIKI_DIR")
         .map(PathBuf::from)
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| PathBuf::from("wiki"));
+        .filter(|path| !path.as_os_str().is_empty());
+    let explicit_override = override_dir.is_some();
+    let raw = override_dir.unwrap_or_else(|| PathBuf::from("wiki"));
 
     if raw.is_absolute() {
         return raw;
     }
 
-    let mut bases: Vec<PathBuf> = Vec::new();
-    if let Ok(cwd) = env::current_dir() {
-        bases.push(cwd);
+    let manifest_dir = env::var("CARGO_MANIFEST_DIR").ok().map(PathBuf::from);
+    let cwd = env::current_dir().ok();
+
+    if explicit_override {
+        let mut bases: Vec<PathBuf> = Vec::new();
+        if let Some(cwd) = cwd {
+            bases.push(cwd);
+        }
+        if let Some(manifest_dir) = &manifest_dir {
+            for ancestor in manifest_dir.ancestors() {
+                bases.push(ancestor.to_path_buf());
+            }
+        }
+
+        let mut first_candidate = None;
+        for base in bases {
+            let candidate = base.join(&raw);
+            if first_candidate.is_none() {
+                first_candidate = Some(candidate.clone());
+            }
+            if candidate.is_dir() {
+                return candidate;
+            }
+        }
+
+        return first_candidate.unwrap_or(raw);
     }
-    if let Ok(manifest_dir) = env::var("CARGO_MANIFEST_DIR") {
-        let manifest_dir = PathBuf::from(manifest_dir);
+
+    // Nearest ancestor of the compiling crate containing its own wiki directory.
+    if let Some(manifest_dir) = &manifest_dir {
         for ancestor in manifest_dir.ancestors() {
-            bases.push(ancestor.to_path_buf());
+            let candidate = ancestor.join(&raw);
+            if candidate.is_dir() {
+                return candidate;
+            }
         }
     }
 
-    let mut first_candidate = None;
-    for base in bases {
-        let candidate = base.join(&raw);
-        if first_candidate.is_none() {
-            first_candidate = Some(candidate.clone());
-        }
+    // Existing cwd-based fallback, then manifest-based fallback for diagnostics.
+    if let Some(cwd) = &cwd {
+        let candidate = cwd.join(&raw);
         if candidate.is_dir() {
             return candidate;
         }
     }
 
-    first_candidate.unwrap_or(raw)
+    if let Some(cwd) = cwd {
+        return cwd.join(&raw);
+    }
+    if let Some(manifest_dir) = manifest_dir {
+        return manifest_dir.join(&raw);
+    }
+    raw
 }
 
 /// Return the expected note path for `id` under `wiki_root`.
