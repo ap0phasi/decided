@@ -4,7 +4,7 @@
 //! This crate provides the transparent [`Decided<T>`](Decided) and
 //! [`Open<T>`](Open) value carriers plus the `decided!`, `open!`, and `derive!`
 //! macros, along with the wiki parser, graph validation, DuckDB execution,
-//! acceptance locks, status computation, ledger output, manifest generation,
+//! acceptance locks, proof locks and input hashing, status computation, ledger output, manifest generation,
 //! and Beads runner.
 
 pub mod admissible;
@@ -21,6 +21,7 @@ pub mod graph;
 pub mod ledger;
 pub mod lock;
 pub mod manifest;
+pub mod proof;
 pub mod scan;
 pub mod status;
 pub mod wiki;

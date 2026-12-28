@@ -209,6 +209,34 @@ hash, the canonical code value hash, and sorted dependency hashes. Explicit
 `wiki accept <id> [--json] [--wiki-dir <dir>] [--sources <path>] [--ledger <path>]`
 is the only write path.
 
+### Proof obligations and `wiki prove`
+
+```text
+wiki prove [--json] [--wiki-dir <dir>] [--ledger <path>] [--lock-file <path>] [check-name...]
+```
+
+Notes may declare named proof blocks with `check=<name>`, `component`,
+`harness`, `sources`, and `command` keys. `wiki prove` loads and validates the
+wiki, selects the named proof checks (deduplicated; no names runs every proof
+block), and executes each command with `sh -c` from the root containing the
+wiki directory. It appends one row per selected proof to the DuckDB
+`decided_proof_ledger` table and atomically updates `proof-locks.json` beside
+the acceptance lock file (override with `--lock-file`). It exits `0` only when
+all selected proofs pass and `1` on any command failure, input error, or
+unknown check name; usage errors exit `2`. `--json` emits a stable `ProveReport`
+with run metadata and per-proof results. `wiki check` never executes proof
+commands.
+
+`proof-locks.json` uses schema `decided.proof-locks.v1` with a `records` map
+keyed by `<note_id>:<check_name>`. Each record stores the note and check IDs,
+component, harness, command, result (`PASS` or `FAIL`), scheme-qualified
+`sha256:<hex>` input hash, run ID/timestamp, git commit, duration in
+milliseconds, and optional bounded detail. Input hashes cover the canonical
+proof block declaration plus every declared source path: files hash their
+bytes, and directories recursively include all `.rs` files sorted by relative
+path. Missing or unreadable sources are deterministic proof failures. Stored
+freshness states are `PASS`, `FAIL`, `STALE`, and `MISSING`.
+
 ## Graph and manifest outputs
 
 ```text

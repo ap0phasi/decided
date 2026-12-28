@@ -117,3 +117,59 @@ fn data_snapshot_changes_when_declared_data_changes() {
     assert_ne!(first, changed);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn proof_ledger_appends_rows_without_changing_existing_ledger() {
+    use decided::ledger::ProofLedgerRow;
+
+    let dir = temp_dir("proof-append");
+    let ledger = Ledger::new(dir.join("ledger.duckdb"));
+    ledger
+        .append_row(&row("run-1", "below-nyquist", "PASS"))
+        .unwrap();
+
+    let proof_row = ProofLedgerRow {
+        run_timestamp: "2026-12-28T00:00:00Z".to_string(),
+        run_id: "proof-run-1".to_string(),
+        note_id: "dispatch_never_sheds_critical".to_string(),
+        check_name: "dispatch-never-sheds-critical".to_string(),
+        harness: "dispatch_never_sheds_critical".to_string(),
+        component: "microgrid_controller::dispatch".to_string(),
+        command: "cargo run -q -p microgrid-proofs -- dispatch".to_string(),
+        result: "PASS".to_string(),
+        detail: Some("ok".to_string()),
+        duration_ms: 42,
+        git_commit: "abc123".to_string(),
+        input_hashes: "sha256:proof".to_string(),
+    };
+    ledger.append_proof_row(&proof_row).unwrap();
+    let second = ProofLedgerRow {
+        result: "FAIL".to_string(),
+        check_name: "second".to_string(),
+        detail: Some("boom".to_string()),
+        duration_ms: 7,
+        ..proof_row.clone()
+    };
+    ledger.append_proof_rows(&[second]).unwrap();
+
+    assert_eq!(ledger.row_count().unwrap(), 1);
+    assert_eq!(ledger.proof_row_count().unwrap(), 2);
+    let existing = ledger.read_all().unwrap();
+    assert_eq!(existing[0].check_id, "below-nyquist");
+    let proof_rows = ledger.read_proof_rows().unwrap();
+    assert_eq!(proof_rows.len(), 2);
+    let pass = proof_rows
+        .iter()
+        .find(|row| row.result == "PASS")
+        .expect("pass row");
+    assert_eq!(pass.note_id, "dispatch_never_sheds_critical");
+    assert_eq!(pass.check_name, "dispatch-never-sheds-critical");
+    assert_eq!(pass.harness, "dispatch_never_sheds_critical");
+    assert_eq!(pass.component, "microgrid_controller::dispatch");
+    assert_eq!(pass.command, "cargo run -q -p microgrid-proofs -- dispatch");
+    assert_eq!(pass.detail.as_deref(), Some("ok"));
+    assert_eq!(pass.duration_ms, 42);
+    assert_eq!(pass.git_commit, "abc123");
+    assert_eq!(pass.input_hashes, "sha256:proof");
+    let _ = fs::remove_dir_all(&dir);
+}

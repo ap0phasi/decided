@@ -25,6 +25,7 @@ use decided::lock::{
     DEFAULT_LOCK_FILE_NAME,
 };
 use decided::manifest::{Manifest, ManifestError};
+use decided::proof::proof_lock_path;
 use decided::scan::{scan_roots, ScanError, SourceScan};
 use decided::status::{
     enforce_build_mode, BuildMode, DecisionStatusInput, Status, StatusError, StatusGraph,
@@ -43,6 +44,9 @@ pub struct CheckOptions {
     pub ledger: PathBuf,
     /// Path to the JSON acceptance lock file.
     pub lock_file: PathBuf,
+    /// Path to the JSON proof lock file (defaults beside `lock_file`; only
+    /// `wiki prove` writes it, `wiki check` only reads it).
+    pub proof_lock_file: PathBuf,
     /// Repository/root directory used to resolve source paths.
     pub root: PathBuf,
     /// Build mode (`draft` by default, or `release`).
@@ -77,11 +81,14 @@ pub struct CheckOptions {
 impl Default for CheckOptions {
     fn default() -> Self {
         let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let lock_file = default_lock_path();
+        let proof_lock_file = proof_lock_path(&lock_file);
         Self {
             wiki_dir: PathBuf::from("wiki"),
             sources: PathBuf::from("sources.sql"),
             ledger: decided::ledger::default_ledger_path(),
-            lock_file: default_lock_path(),
+            lock_file,
+            proof_lock_file,
             root,
             mode: BuildMode::Draft,
             json: false,
@@ -108,6 +115,12 @@ pub fn derive_lock_file(ledger: &Path) -> PathBuf {
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
         .join(DEFAULT_LOCK_FILE_NAME)
+}
+
+/// Derive the default proof lock file path beside an acceptance lock file.
+#[must_use]
+pub fn derive_proof_lock_file(acceptance_lock_file: &Path) -> PathBuf {
+    proof_lock_path(acceptance_lock_file)
 }
 
 /// Result of one named SQL query block.

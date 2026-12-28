@@ -23,6 +23,9 @@ use crate::lock::{sha256_digest, DEFAULT_ARTIFACT_ROOT};
 /// Name of the append-only ledger table in the DuckDB ledger database.
 pub const LEDGER_TABLE: &str = "decided_ledger";
 
+/// Name of the additive append-only proof ledger table.
+pub const PROOF_LEDGER_TABLE: &str = "decided_proof_ledger";
+
 /// Default ledger database file name under the artifact root.
 pub const DEFAULT_LEDGER_FILE_NAME: &str = "ledger.duckdb";
 
@@ -109,6 +112,35 @@ pub struct LedgerRow {
     pub git_commit: String,
     /// Content-derived identifier for the data snapshot checked.
     pub data_snapshot: String,
+}
+
+/// One append-only proof run row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProofLedgerRow {
+    /// ISO-8601 UTC timestamp for the proof run.
+    pub run_timestamp: String,
+    /// Unique identifier for the proof run.
+    pub run_id: String,
+    /// Note ID declaring the proof block.
+    pub note_id: String,
+    /// Proof check name from `proof check=<name>`.
+    pub check_name: String,
+    /// Proof harness entry point.
+    pub harness: String,
+    /// Component under proof.
+    pub component: String,
+    /// Command executed for the proof run.
+    pub command: String,
+    /// Observed result (`PASS` or `FAIL`).
+    pub result: String,
+    /// Optional bounded output/diagnostic detail.
+    pub detail: Option<String>,
+    /// Elapsed command duration in milliseconds.
+    pub duration_ms: u64,
+    /// Current git commit at proof run time (or `unknown`).
+    pub git_commit: String,
+    /// Scheme-qualified input hash for the proof declaration and sources.
+    pub input_hashes: String,
 }
 
 /// Errors produced by ledger persistence.
@@ -295,6 +327,125 @@ impl Ledger {
     pub fn row_count(&self) -> Result<usize, LedgerError> {
         self.read_all().map(|rows| rows.len())
     }
+
+    /// Ensure the additive append-only proof ledger table exists.
+    pub fn ensure_proof_schema(&self) -> Result<(), LedgerError> {
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let conn = Connection::open(&self.path)?;
+        conn.execute_batch(CREATE_PROOF_TABLE_SQL)?;
+        Ok(())
+    }
+
+    /// Append a single proof row to `decided_proof_ledger`.
+    pub fn append_proof_row(&self, row: &ProofLedgerRow) -> Result<(), LedgerError> {
+        self.append_proof_rows(std::slice::from_ref(row))
+    }
+
+    /// Append all proof rows atomically to the additive proof ledger table.
+    ///
+    /// This method only ever issues `INSERT` statements and leaves the
+    /// existing `decided_ledger` table/schema untouched.
+    pub fn append_proof_rows(&self, rows: &[ProofLedgerRow]) -> Result<(), LedgerError> {
+        self.ensure_proof_schema()?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let conn = Connection::open(&self.path)?;
+        conn.execute_batch("BEGIN TRANSACTION;")?;
+        for row in rows {
+            let result = conn.execute(
+                INSERT_PROOF_SQL,
+                params![
+                    row.run_timestamp,
+                    row.run_id,
+                    row.note_id,
+                    row.check_name,
+                    row.harness,
+                    row.component,
+                    row.command,
+                    row.result,
+                    row.detail,
+                    row.duration_ms as i64,
+                    row.git_commit,
+                    row.input_hashes,
+                ],
+            );
+            if let Err(error) = result {
+                let _ = conn.execute_batch("ROLLBACK;");
+                return Err(LedgerError::DuckDb(error));
+            }
+        }
+        if let Err(error) = conn.execute_batch("COMMIT;") {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(LedgerError::DuckDb(error));
+        }
+        Ok(())
+    }
+
+    /// Read every proof ledger row in deterministic order.
+    ///
+    /// A missing ledger returns an empty vector.
+    pub fn read_proof_rows(&self) -> Result<Vec<ProofLedgerRow>, LedgerError> {
+        if !self.path.exists() {
+            return Ok(Vec::new());
+        }
+        let conn = Connection::open(&self.path)?;
+        let mut statement = match conn.prepare(SELECT_PROOF_SQL) {
+            Ok(statement) => statement,
+            Err(error) => {
+                if !self.path.exists() {
+                    return Ok(Vec::new());
+                }
+                return Err(LedgerError::DuckDb(error));
+            }
+        };
+        let mapped = statement.query_map([], |row| {
+            let detail: Option<String> = row.get(8)?;
+            let duration: i64 = row.get(9)?;
+            Ok(ProofLedgerRow {
+                run_timestamp: row.get(0)?,
+                run_id: row.get(1)?,
+                note_id: row.get(2)?,
+                check_name: row.get(3)?,
+                harness: row.get(4)?,
+                component: row.get(5)?,
+                command: row.get(6)?,
+                result: row.get(7)?,
+                detail,
+                duration_ms: duration.max(0) as u64,
+                git_commit: row.get(10)?,
+                input_hashes: row.get(11)?,
+            })
+        })?;
+        let mut rows = Vec::new();
+        for row in mapped {
+            rows.push(row?);
+        }
+        rows.sort_by(|left, right| {
+            (
+                &left.run_timestamp,
+                &left.run_id,
+                &left.note_id,
+                &left.check_name,
+            )
+                .cmp(&(
+                    &right.run_timestamp,
+                    &right.run_id,
+                    &right.note_id,
+                    &right.check_name,
+                ))
+        });
+        Ok(rows)
+    }
+
+    /// Return the number of proof ledger rows, or zero when it does not exist.
+    pub fn proof_row_count(&self) -> Result<usize, LedgerError> {
+        self.read_proof_rows().map(|rows| rows.len())
+    }
 }
 
 const CREATE_TABLE_SQL: &str = "\
@@ -338,6 +489,54 @@ SELECT
     git_commit,
     data_snapshot
 FROM decided_ledger;";
+
+const CREATE_PROOF_TABLE_SQL: &str = "\
+CREATE TABLE IF NOT EXISTS decided_proof_ledger (
+    run_timestamp VARCHAR NOT NULL,
+    run_id VARCHAR NOT NULL,
+    note_id VARCHAR NOT NULL,
+    check_name VARCHAR NOT NULL,
+    harness VARCHAR NOT NULL,
+    component VARCHAR NOT NULL,
+    command VARCHAR NOT NULL,
+    result VARCHAR NOT NULL,
+    detail VARCHAR,
+    duration_ms BIGINT NOT NULL,
+    git_commit VARCHAR NOT NULL,
+    input_hashes VARCHAR NOT NULL
+);";
+
+const INSERT_PROOF_SQL: &str = "\
+INSERT INTO decided_proof_ledger (
+    run_timestamp,
+    run_id,
+    note_id,
+    check_name,
+    harness,
+    component,
+    command,
+    result,
+    detail,
+    duration_ms,
+    git_commit,
+    input_hashes
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+
+const SELECT_PROOF_SQL: &str = "\
+SELECT
+    run_timestamp,
+    run_id,
+    note_id,
+    check_name,
+    harness,
+    component,
+    command,
+    result,
+    detail,
+    duration_ms,
+    git_commit,
+    input_hashes
+FROM decided_proof_ledger;";
 
 /// Compute a deterministic data snapshot identifier over `sources.sql` and the
 /// local files it declares.

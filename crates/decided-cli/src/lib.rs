@@ -1,9 +1,9 @@
 //! Operator-facing `wiki` CLI.
 //!
-//! Implements `wiki check`, `wiki accept`, `wiki graph`, `wiki manifest`, and
-//! `wiki beads sync` on top of the core parser, graph, DuckDB sandbox,
-//! acceptance lock, status, append-only ledger, source scanner, manifest, and
-//! Beads runner modules.
+//! Implements `wiki check`, `wiki accept`, `wiki prove`, `wiki graph`,
+//! `wiki manifest`, and `wiki beads sync` on top of the core parser, graph,
+//! DuckDB sandbox, acceptance lock, proof lock, status, append-only ledger,
+//! source scanner, manifest, and Beads runner modules.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -16,6 +16,7 @@ use decided::status::BuildMode;
 pub mod artifacts;
 pub mod beads;
 pub mod check;
+pub mod prove;
 
 pub use artifacts::{
     execute_graph, execute_manifest, ArtifactError, ArtifactOptions, GraphReport, ManifestReport,
@@ -24,9 +25,12 @@ pub use beads::{
     execute_beads_sync, issues_from_check_report, BeadsSyncError, BeadsSyncOptions, BeadsSyncReport,
 };
 pub use check::{
-    compute_current_locks, derive_lock_file, detect_git_commit, execute_accept, execute_check,
-    AcceptOptions, AcceptReport, CheckError, CheckOptions, CheckReport, NoteCheckReport,
-    QueryReport,
+    compute_current_locks, derive_lock_file, derive_proof_lock_file, detect_git_commit,
+    execute_accept, execute_check, AcceptOptions, AcceptReport, CheckError, CheckOptions,
+    CheckReport, NoteCheckReport, QueryReport,
+};
+pub use prove::{
+    execute_prove, proof_execution_root, ProofRunReport, ProveError, ProveOptions, ProveReport,
 };
 
 /// Exit code returned for usage errors.
@@ -41,12 +45,13 @@ Usage:
   wiki graph [--output <path>] [--artifact-root <dir>] [--wiki-dir <dir>] [--scan <path>]... [--require-decided <id>]...
   wiki manifest [--output <path>] [--artifact-root <dir>] [--wiki-dir <dir>] [--scan <path>]... [--require-decided <id>]...
   wiki accept <id> [--json] [--wiki-dir <dir>] [--sources <path>] [--ledger <path>]
+  wiki prove [--json] [--wiki-dir <dir>] [--ledger <path>] [--lock-file <path>] [check-name...]
   wiki beads sync [--dry-run] [--json] [--wiki-dir <dir>] [--sources <path>] [--ledger <path>] [--bd <path>]
   wiki --help
 
 Exit codes:
   0  success
-  1  check failure, release-rejected provisional decision, validation/output error, or Beads sync error
+  1  check failure, proof failure/error, release-rejected provisional decision, validation/output error, or Beads sync error
   2  usage error
 
 `wiki graph` and `wiki manifest` perform a fresh `syn` source scan on every
@@ -55,7 +60,10 @@ run. Outputs default under the artifact root (default
 `--artifact-root`) as `graph.json` and `manifest.json`.
 
 `wiki check` defaults to draft mode and stores the acceptance lock file beside
-the ledger database as `acceptance-locks.json`. `wiki beads sync` deduplicates
+the ledger database as `acceptance-locks.json`. `wiki prove` runs declared proof
+blocks from the root containing the wiki directory, appends proof rows to the
+DuckDB `decided_proof_ledger` table, and updates `proof-locks.json` beside the
+acceptance lock file unless `--lock-file` overrides it. `wiki beads sync` deduplicates
 work items by note ID and issue kind and never writes acceptance locks. The CLI
 also accepts an optional leading `wiki` token so `cargo run -p decided-cli --
 wiki check` and a direct `wiki check` both work.
@@ -81,6 +89,7 @@ where
     match command {
         "check" => run_check(rest),
         "accept" => run_accept(rest),
+        "prove" => run_prove(rest),
         "graph" => run_graph(rest),
         "manifest" => run_manifest(rest),
         "beads" => run_beads(rest),
@@ -151,6 +160,7 @@ fn run_check(args: &[String]) -> ExitCode {
     }
     if ledger_explicit {
         options.lock_file = derive_lock_file(&options.ledger);
+        options.proof_lock_file = derive_proof_lock_file(&options.lock_file);
     }
     // Resolve relative source declarations against the directory containing
     // sources.sql, which defaults to the current working directory.
@@ -180,6 +190,78 @@ fn run_check(args: &[String]) -> ExitCode {
         }
         Err(error) => {
             eprintln!("wiki check: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_prove(args: &[String]) -> ExitCode {
+    let mut wiki_dir = PathBuf::from("wiki");
+    let mut ledger = decided::ledger::default_ledger_path();
+    let mut lock_file: Option<PathBuf> = None;
+    let mut check_names = Vec::new();
+    let mut json = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => json = true,
+            "--wiki-dir" => match require_value(args, &mut index, "--wiki-dir") {
+                Ok(value) => wiki_dir = PathBuf::from(value),
+                Err(code) => return code,
+            },
+            "--ledger" => match require_value(args, &mut index, "--ledger") {
+                Ok(value) => ledger = PathBuf::from(value),
+                Err(code) => return code,
+            },
+            "--lock-file" => match require_value(args, &mut index, "--lock-file") {
+                Ok(value) => lock_file = Some(PathBuf::from(value)),
+                Err(code) => return code,
+            },
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            other if other.starts_with('-') => {
+                return usage_error(format!("unknown prove option `{other}`"));
+            }
+            other => check_names.push(other.to_string()),
+        }
+        index += 1;
+    }
+    let lock_file = lock_file.unwrap_or_else(|| {
+        let acceptance_lock = derive_lock_file(&ledger);
+        derive_proof_lock_file(&acceptance_lock)
+    });
+    let options = ProveOptions {
+        wiki_dir,
+        ledger,
+        lock_file,
+        check_names,
+        json,
+        run_timestamp: None,
+        run_id: None,
+        git_commit: None,
+    };
+    match execute_prove(&options) {
+        Ok(report) => {
+            let rendered = if json {
+                report.render_json().map_err(ProveError::from)
+            } else {
+                Ok(report.render_human())
+            };
+            match rendered {
+                Ok(output) => {
+                    print!("{output}");
+                    ExitCode::from(report.exit_code())
+                }
+                Err(error) => {
+                    eprintln!("wiki prove: {error}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Err(error) => {
+            eprintln!("wiki prove: {error}");
             ExitCode::from(1)
         }
     }
@@ -434,6 +516,7 @@ fn run_beads(args: &[String]) -> ExitCode {
     }
     if ledger_explicit {
         check.lock_file = derive_lock_file(&check.ledger);
+        check.proof_lock_file = derive_proof_lock_file(&check.lock_file);
     }
     if let Some(parent) = check.sources.parent() {
         if !parent.as_os_str().is_empty() {
