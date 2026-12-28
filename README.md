@@ -3,13 +3,15 @@
 Decided keeps subjective engineering choices attached to the code they affect.
 A flat directory of Markdown notes records decisions and facts, Rust call sites
 carry typed `Decided<T>` / `Open<T>` values, named DuckDB `sql check` blocks
-test the beliefs behind the notes, and `wiki check` computes status, appends
+test the beliefs behind the notes, named `proof check=` blocks attach proof
+obligations and freshness to notes, and `wiki check` computes status, appends
 results to an append-only ledger, and reports what needs attention.
 
 The authoritative product specification is [`SPEC.md`](SPEC.md). The MVP
 implementation lives in the Rust workspace under `crates/`, with worked example
-notes in `wiki/`, sample evidence in `evidence/`, and compiled example call
-sites in `examples/worked/`.
+notes in `wiki/`, sample evidence in `evidence/`, compiled example call sites
+in `examples/worked/`, and a self-contained nested example under
+`examples/microgrid/`.
 
 **New here?** Follow the [quickstart](docs/quickstart.md): it starts from a
 small real Rust program with hard-coded judgment calls, adds Decided step by
@@ -18,14 +20,17 @@ step, runs the checks, and demonstrates failure and change propagation.
 ## Repository layout
 
 - `crates/decided/` — value types, Markdown wiki parser, graph validation,
-  locked-down DuckDB executor, acceptance locks, status computation, ledger,
-  source scanner, manifest/graph artifacts, and Beads runner core.
+  locked-down DuckDB executor, acceptance locks, status computation, ledgers,
+  proof hashing/freshness/locks, source scanner, manifest/graph artifacts, and
+  Beads runner core.
 - `crates/decided-macros/` — `decided!`, `open!`, and `derive!` proc macros.
 - `crates/decided-cli/` — the `wiki` binary (`wiki check`, `wiki accept`,
-  `wiki graph`, `wiki manifest`, `wiki beads sync`).
+  `wiki prove`, `wiki graph`, `wiki manifest`, `wiki beads sync`).
 - `docs/quickstart.md` — self-contained walkthrough on a small Rust project.
 - `wiki/` — worked example notes for the IMU pipeline and tank planning.
 - `examples/worked/` — compiled Rust call sites that exercise the worked notes.
+- `examples/microgrid/` — nested microgrid example with range-typed controller,
+  proof harnesses, evidence, SQL checks, proof locks, and propagation drills.
 - `evidence/` — sample data declared by `sources.sql`.
 - `sources.sql` — external read-only DuckDB views available to wiki SQL blocks.
 - `tests/fixtures/` — end-to-end fixtures for the planning status propagation
@@ -147,9 +152,11 @@ temporary storage disabled.
   `Decided`, and records data-flow edges. The upstream parameters must name
   `decided!`/`open!`/`derive!` bindings in scope.
 
-The proc macros locate notes with `DECIDED_WIKI_DIR` if set, otherwise `wiki/`
-resolved from the current directory or the package manifest's ancestors. The
-CLI source scanner uses `syn` to recover call sites, values, units, and
+The proc macros resolve notes in this order: `DECIDED_WIKI_DIR` if set, else
+the nearest `wiki/` directory walking up from `CARGO_MANIFEST_DIR`, else the
+current-directory `wiki/`. This lets nested examples resolve their own wiki while
+`examples/worked` continues to resolve the root wiki. The CLI source scanner
+uses `syn` to recover call sites, values, units, admissible ranges, and
 data-flow edges on every run, so graph and manifest data cannot be stale.
 Directory scans skip hidden directories, `target`, `worktrees`, `plans`,
 `vendor`, `dist`, `node_modules`, and `tests/fixtures`.
@@ -171,15 +178,17 @@ loads and validates the wiki graph, runs a fresh source scan, uses manifest
 values for substitutions, SQL parameters, and lock hashing, executes every
 query, computes statuses, and appends every query result to the ledger.
 
-Statuses follow deterministic precedence:
+Statuses follow deterministic precedence. A non-`PASS` proof is evaluated
+first and marks its note `FAIL` even when the note also has open/provisional
+input; otherwise the precedence is:
 
 | Status | Meaning |
 | --- | --- |
 | `PROVISIONAL` | The note is open, or something it rests on/is computed from is `PROVISIONAL`. |
-| `FAIL` | Any SQL check for the note returned rows or could not run. |
+| `FAIL` | Any SQL check for the note returned rows or could not run, or any proof block on the note is not `PASS`. |
 | `UNACCEPTED` | The note or code value changed since acceptance, or a healthy dependency only leaves a stale recorded dependency hash. |
 | `SUSPECT` | A dependency the note rests on or is computed from is not `OK` (including `FAIL` or `UNACCEPTED`). |
-| `OK` | Lock matches and all checks return no rows and dependencies are `OK`. |
+| `OK` | Lock matches and all checks return no rows, all proofs are `PASS`, and dependencies are `OK`. |
 
 A changed dependency consequently reports `SUSPECT` while that dependency is
 non-`OK`; once the dependency is healthy again, the derived note reports
@@ -211,21 +220,51 @@ is the only write path.
 
 ### Proof obligations and `wiki prove`
 
+Notes may declare named proof blocks with `check=<name>`, `component`,
+`harness`, `sources`, and `command` keys:
+
+````markdown
+```proof check=dispatch-never-sheds-critical
+component = microgrid_controller::dispatch
+harness = dispatch_never_sheds_critical
+sources = crates/controller/src/lib.rs, crates/proofs/src/lib.rs, crates/proofs/src/main.rs
+command = cargo run -q -p microgrid-proofs -- dispatch_never_sheds_critical
+```
+````
+
+`check=<name>` must be unique per note, all four required keys must be present,
+and unknown keys or malformed blocks fail wiki loading. `sources` is a
+comma-separated list of files or directories relative to the root that contains
+the wiki directory; directories hash all `.rs` files beneath them in sorted
+order. The block is a trusted declaration like `sources.sql`, so changing a
+proof block or command requires human review. A note with proof blocks is a
+verified-claim note and is not required to have a `decided!` call site.
+
+#### Admissible ranges
+
+Numeric unit types declare one admissible range in Rust through
+`pub trait Admissible { const MIN: f64; const MAX: f64; }` and explicit
+`impl Admissible for <Unit>` blocks. The source scanner extracts those bounds
+into manifest/graph `admissible_ranges`, and `wiki check` rejects any decided or
+open manifest value outside its unit's range with a clear diagnostic (exit `1`)
+before running queries. Call sites, wiki notes, and proof harnesses do not
+restate the bounds; proof harnesses read the same `Admissible` constants.
+
 ```text
 wiki prove [--json] [--wiki-dir <dir>] [--ledger <path>] [--lock-file <path>] [check-name...]
 ```
 
-Notes may declare named proof blocks with `check=<name>`, `component`,
-`harness`, `sources`, and `command` keys. `wiki prove` loads and validates the
-wiki, selects the named proof checks (deduplicated; no names runs every proof
-block), and executes each command with `sh -c` from the root containing the
-wiki directory. It appends one row per selected proof to the DuckDB
-`decided_proof_ledger` table and atomically updates `proof-locks.json` beside
-the acceptance lock file (override with `--lock-file`). It exits `0` only when
-all selected proofs pass and `1` on any command failure, input error, or
-unknown check name; usage errors exit `2`. `--json` emits a stable `ProveReport`
-with run metadata and per-proof results. `wiki check` never executes proof
-commands.
+`wiki prove` loads and validates the wiki, selects the named proof checks
+(deduplicated; no names runs every proof block), and executes each command with
+`sh -c` from the root containing the wiki directory. It appends one row per
+selected proof to the DuckDB `decided_proof_ledger` table with columns
+`run_timestamp`, `run_id`, `note_id`, `check_name`, `harness`, `component`,
+`command`, `result`, `detail`, `duration_ms`, `git_commit`, and
+`input_hashes`, and atomically updates `proof-locks.json` beside the acceptance
+lock file (override with `--lock-file`). It exits `0` only when all selected
+proofs pass and `1` on any command failure, input error, or unknown check name;
+usage errors exit `2`. `--json` emits a stable `ProveReport` with run metadata
+and per-proof results. `wiki check` never executes proof commands.
 
 `proof-locks.json` uses schema `decided.proof-locks.v1` with a `records` map
 keyed by `<note_id>:<check_name>`. Each record stores the note and check IDs,
@@ -258,11 +297,13 @@ Outputs default under `plans/decided-mvp/build/` (overridden by
 `DECIDED_ARTIFACT_ROOT` or `--artifact-root`):
 
 - `graph.json` (`decided.graph.v1`) — nodes for every note plus
-  `value_kind`/`code_site`, wiki edges (mentions, justification, prose
-  substitution, SQL parameter), and code `data_flow` edges.
+  `value_kind`/`code_site` and `proof_obligations`, wiki edges (mentions,
+  justification, prose substitution, SQL parameter), code `data_flow` edges,
+  and scanned `admissible_ranges`.
 - `manifest.json` (`decided.manifest.v1`) — one entry per `decided!`, `open!`,
   or `derive!` site with ID, kind, value, unit when present, code site, captured
-  expression/arguments, and upstream IDs.
+  expression/arguments, and upstream IDs, plus `admissible_ranges` from Rust
+  `impl Admissible` blocks.
 
 `--scan <path>` is repeatable for custom Rust source roots; the default is the
 current directory. Both commands validate the wiki graph and macro call sites
@@ -392,6 +433,42 @@ reports:
 `baffle_factor` are `OK`; the ready query is `WAITING`. Draft check exits `0`
 and release check exits `1`.
 
+## Nested microgrid example
+
+[`examples/microgrid/`](examples/microgrid/README.md) is a self-contained
+nested example with its own `wiki/`, `sources.sql`, evidence CSVs, lock files,
+range-typed Rust controller, simulator, and self-contained proof checker. Its
+notes demonstrate `decided!`/`open!`/`derive!` call sites in a nested package,
+admissible unit ranges, five proof obligations, SQL checks, open decisions with
+ready queries, and all status transitions.
+
+Run these from `examples/microgrid`:
+
+```bash
+# Regenerate deterministic seed-42 evidence (baseline by default):
+cargo run -q -p microgrid-sim
+# Run all five proof harnesses directly, or run them through Decided:
+cargo run -q -p microgrid-proofs
+cargo run -q -p decided-cli -- wiki prove
+# Draft passes; release rejects the baseline provisional open decisions:
+cargo run -q -p decided-cli -- wiki check --draft
+cargo run -q -p decided-cli -- wiki check --release
+# Inspect derived Beads work items without mutating Beads:
+cargo run -q -p decided-cli -- wiki beads sync --dry-run
+# Run all seven propagation drills against a temporary copy:
+bash scripts/drill.sh
+```
+
+`examples/microgrid/README.md` documents the full command set, how to close the
+open decisions with `wiki accept`, proof freshness and lock behavior, and each
+drill. From the repository root the same workspace validation gates apply:
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --offline -- -D warnings
+cargo test --workspace --offline
+```
+
 ## Scope, out of scope, and open questions
 
 The MVP preserves the full input target `dw-uck` scope from `SPEC.md` and the
@@ -404,8 +481,9 @@ docs, and tests. Nothing from the input target is silently dropped.
 Explicitly out of scope for the MVP:
 
 - Formal verifier integration (Verus, Kani, Lean, or translation-based
-  verification) and proof-obligation discharge for verified components such as
-  `LowPass` and `Queue`.
+  verification) is out of scope; Decided includes only the in-repo
+  proof-obligation contract, freshness, ledger, locks, and arbitrary proof
+  commands such as the self-contained microgrid checker.
 - Choosing or integrating an external graph/sign-off tool (throughline,
   Doorstop) or a version-control provenance layer such as DeltaDB.
 - Production UI/dashboard, Gantt chart rendering, or a full schedule engine
@@ -422,7 +500,7 @@ Open questions retained from the requirements:
   discovery of unrecorded wiring/fallback decisions is specified.
 - Hashing whole notes can cause re-acceptance over typo fixes; the MVP follows
   SPEC rule 8 literally.
-- Verifier choice and external graph/provenance tooling are deferred.
+- External verifier choice and external graph/provenance tooling are deferred.
 - CLI flag names/formats and DuckDB resource-limit values are implementation
   choices documented above (`256MB`, `2` threads, temporary storage disabled).
 
