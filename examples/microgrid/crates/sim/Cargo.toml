@@ -3,6 +3,7 @@ name = "microgrid-sim"
 version.workspace = true
 edition.workspace = true
 description = "Deterministic seed-42 evidence simulator for the microgrid example"
+license.workspace = true
 publish = false
 
 [[bin]]

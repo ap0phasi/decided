@@ -512,3 +512,7 @@ Coverage includes parsing, macros/build checks, unknown IDs, justification
 cycles, SQL pass/fail/missing-data/error outcomes, DuckDB lockdown, lock/status
 transitions, ledger appends, graph/manifest output, ready queries, draft versus
 release behavior, and Beads runner deduplication and no-loosening behavior.
+
+## License
+
+Licensed under the Apache License, Version 2.0. See [`LICENSE`](LICENSE).

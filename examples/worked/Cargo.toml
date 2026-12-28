@@ -3,6 +3,7 @@ name = "decided-worked-examples"
 version.workspace = true
 edition.workspace = true
 description = "Worked Rust call sites for the Decided MVP examples"
+license.workspace = true
 publish = false
 
 [dependencies]

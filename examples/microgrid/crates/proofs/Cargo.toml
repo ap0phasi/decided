@@ -3,6 +3,7 @@ name = "microgrid-proofs"
 version.workspace = true
 edition.workspace = true
 description = "Self-contained exhaustive invariant checker for the microgrid controller"
+license.workspace = true
 publish = false
 
 [dependencies]

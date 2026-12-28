@@ -3,6 +3,7 @@ name = "decided-macros"
 version.workspace = true
 edition.workspace = true
 description = "Compile-time wiki note checks and value constructors for decided values"
+license.workspace = true
 
 [lib]
 proc-macro = true

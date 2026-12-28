@@ -19,7 +19,8 @@ exclude = [
 version = "0.1.0"
 edition = "2021"
 description = "Decided values with checkable wiki notes"
-repository = "https://github.com/gastownhall/decided"
+license = "Apache-2.0"
+repository = "https://github.com/ap0phasi/decided"
 
 [workspace.dependencies]
 decided = { path = "crates/decided" }
