@@ -225,7 +225,32 @@ Outputs default under `plans/decided-mvp/build/` (overridden by
 current directory. Both commands validate the wiki graph and macro call sites
 before writing.
 
-## Beads runner usage
+## Beads integration
+
+The wiki and code are the record of what was decided and why. Beads is a
+derived, disposable **attention queue** for work that follows from that record.
+The sync is one-way: there is no per-note setting that maps a note to a Bead —
+the computed state of every note determines which work items exist. One note
+can produce more than one item (for example a failed check and a `SUSPECT`
+status).
+
+### What maps to what
+
+| Computed condition | Bead kind and title | Gate / notes |
+| --- | --- | --- |
+| Open decision (`open!` site or note with a `ready` block) | `open-decision: <id>` | `decided.human_acceptance_gate=true`, marked provisional; closing it does **not** accept the decision |
+| Any `sql check` fails on a note | `failed-check: <id>` | Reports the failure; the runner never rewrites or loosens wiki notes or SQL queries |
+| Note status is `SUSPECT` | `suspect-decision: <id>` | Points at the dependency chain that is not `OK` |
+| `sql ready` query returns rows | `ready-query: <id>` | Signals that input is available to make the decision |
+
+Each item is keyed by `(note_id, issue_kind)` and carries metadata
+`decided.note_id`, `decided.issue_kind`, `decided.dedup_key`,
+`decided.provisional`, and acceptance-gate fields, plus a `decided` label.
+Reruns create missing items, update changed ones, and reopen a closed Bead when
+its condition is still present, using the dedup key instead of creating a
+duplicate.
+
+### Running sync
 
 ```text
 wiki beads sync [--dry-run] [--json]
@@ -234,21 +259,71 @@ wiki beads sync [--dry-run] [--json]
 
 `wiki beads sync` computes the same check/status report and reconciles work
 items through the real `bd` CLI adapter, or another `--bd`/`DECIDED_BD_BIN`
-binary. Use `--dry-run` to list planned actions without mutating Beads.
+binary. Items are written to the Beads store that `bd` resolves for the current
+repository/root (inside a Gas City rig, that rig's store). Use `--dry-run` to
+list planned actions without mutating Beads. Sync is manual: schedule it from a
+cron job, git hook, CI step, or Gas City order if you want it periodic.
 
-- An `open!` decision (or note with a `ready` block) gets one `open-decision`
-  Bead carrying its note ID, `decided.dedup_key`, and a human acceptance gate
-  (`decided.human_acceptance_gate=true`). Closing it does not accept the note.
-- Failing SQL checks create/update `failed-check` Beads. The runner reports
-  failures and never rewrites or loosens wiki notes or SQL queries.
-- A `SUSPECT` decision creates/updates a `suspect-decision` Bead.
-- A ready query returning rows creates/updates a `ready-query` Bead.
-- Deduplication is keyed by `(note_id, issue_kind)` through metadata
-  `decided.note_id`, `decided.issue_kind`, and `decided.dedup_key`; reruns
-  update existing Beads and reopen closed Beads whose condition still exists
-  rather than creating duplicates.
-- Blocking dependencies are attached only where explicitly requested for
-  non-provisional work; provisional work stays unblocked.
+### What sync does and does not do
+
+Does:
+
+- Reconciles the four item kinds above idempotently (create / update / reopen /
+  unchanged), and computes the status report first (appending ledger rows as
+  `wiki check` does).
+- Attaches blocking dependencies only where explicitly requested for
+  non-provisional work; provisional items never receive blockers.
+
+Does not:
+
+- Auto-close Beads when a condition clears. Closing is bookkeeping for the
+  person or agent who resolved the condition.
+- Edit wiki notes, SQL, `sources.sql`, code, or acceptance locks, or accept
+  decisions.
+- Derive blocking dependencies from the wiki graph yet. The core reconciliation
+  API supports explicit dependencies, but the built-in issue mapping emits
+  none; arbitrary per-note mappings or graph-derived blockers require extending
+  the mapping.
+
+### Closing the loop
+
+Closing a Bead by itself changes nothing: closing an `open-decision` Bead does
+not accept the decision, and `wiki beads sync` will reopen a closed Bead if its
+condition is still present. Resolve the condition in the record first:
+
+1. Fix the source of truth — the note, evidence, code value, SQL query, or
+   proof harness that caused the condition.
+2. Recompute with `wiki check --draft` (and `--release` when the release gate
+   matters).
+3. Accept what changed with `wiki accept <id>`. Follow the dependency chain:
+   accepting an upstream note fixes its own status, but dependents whose
+   recorded dependency hash changed come back `UNACCEPTED` (or `SUSPECT` while
+   the dependency is not `OK`) and need their own re-accept.
+4. Run `wiki beads sync --dry-run` and confirm the resolved
+   `(note_id, issue_kind)` no longer appears.
+5. Close the Bead with a reason naming the commit and result, then rerun sync
+   to confirm it stays closed. If the condition reappears later, sync reopens
+   the same Bead.
+
+| Bead | Close only after |
+| --- | --- |
+| `failed-check: <id>` | The underlying problem is fixed (data repaired, value/note deliberately revised, or SQL corrected with human judgment — not loosened to go green), `wiki check` passes, and any changed note/value is re-accepted. |
+| `suspect-decision: <id>` | The non-`OK` upstream dependency is resolved and accepted, and the note itself is `OK` again (or explicitly re-accepted). |
+| `open-decision: <id>` | The decision is made: code changes `open!` to `decided!`, note prose is updated, any `sql ready=` block is removed or converted to a `check`, affected proofs are refreshed if present, `wiki accept <id>` records the lock, and `wiki check --release` no longer rejects it. |
+| `ready-query: <id>` | The returned data was used to decide: update the note/value, flip `open!` to `decided!`, remove/convert the ready block, `wiki accept`, then close the ready-query and open-decision Beads together. If the data is not enough to decide, do not close — sync will reopen it. |
+
+Example (`contact_time`): pilot results arrive and the ready query returns rows,
+so `ready-query` and `open-decision` Beads appear. Change
+`open!("contact_time", assume: Minutes(30.0))` to
+`decided!("contact_time", Minutes(35.0))`, update the note and drop the ready
+block, run `wiki check --draft` (`contact_time UNACCEPTED`, derived
+`tank_volume` non-`OK`), `wiki accept contact_time`, `wiki accept tank_volume`,
+and confirm `wiki check --release` is clean. `wiki beads sync --dry-run` no
+longer lists `contact_time`; close both Beads with the commit and acceptance,
+then rerun sync to confirm they stay closed.
+
+The Bead is a notification/history object; the wiki, acceptance locks, and
+ledger are the state.
 
 ## Worked planning/status fixtures
 
