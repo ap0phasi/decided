@@ -791,6 +791,34 @@ mod tests {
     }
 
     #[test]
+    fn proof_block_notes_are_ordinary_graph_nodes_without_decided_sites() {
+        let wiki = wiki_with(&[
+            (
+                "verified_claim",
+                "Claim. Rests on ![[context]]. See [[other]].\n\n```proof check=claim-holds\ncomponent = c::f\nharness = h\nsources = src/lib.rs\ncommand = cargo test\n```\n",
+            ),
+            ("context", "Context.\n"),
+            ("other", "Other.\n"),
+        ]);
+        let graph = Graph::from_wiki(&wiki).expect("proof note needs no decided site");
+        assert!(graph.notes.contains_key("verified_claim"));
+        assert!(graph.edges.iter().any(|edge| edge.from == "verified_claim"
+            && edge.to == "context"
+            && edge.kind == EdgeKind::Justification));
+        assert!(graph.edges.iter().any(|edge| edge.from == "verified_claim"
+            && edge.to == "other"
+            && edge.kind == EdgeKind::Mention));
+        let call_sites = vec![
+            CallSite::decided("other", "src/lib.rs", 1),
+            CallSite::decided("other", "src/lib.rs", 2),
+        ];
+        let errors = Graph::from_wiki_with_call_sites(&wiki, &call_sites).unwrap_err();
+        assert!(errors
+            .to_string()
+            .contains("note `other` must have exactly one decided! site, found 2"));
+    }
+
+    #[test]
     fn rejects_unknown_call_site_note() {
         let wiki = wiki_with(&[("a", "Decision.\n")]);
         let call_sites = vec![CallSite::decided("missing", "src/lib.rs", 10)];

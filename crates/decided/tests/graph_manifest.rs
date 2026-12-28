@@ -352,3 +352,42 @@ fn scanner_handles_multiline_and_skips_fixtures_and_target() {
         other => panic!("expected unsupported syntax error, got {other:?}"),
     }
 }
+
+#[test]
+fn graph_manifest_artifact_exposes_proof_obligations_additively() {
+    let root = TempRoot::new("proof-blocks");
+    root.write(
+        "wiki/verified_claim.md",
+        "Verified claim.\n\n```proof check=claim-holds\ncomponent = crate::claim\nharness = claim_holds\nsources = src/lib.rs, src/other.rs\ncommand = cargo test -q claim_holds\n```\n",
+    );
+    root.write("wiki/plain.md", "Plain note.\n");
+    root.write("src/lib.rs", "fn f() {}\n");
+
+    let wiki = Wiki::load_dir(root.path.join("wiki")).expect("wiki");
+    let graph = Graph::from_wiki(&wiki).expect("graph");
+    let scan = scan_sources(&root.path).expect("scan");
+    let artifact = GraphArtifact::from_graph(&graph, &scan);
+    let snapshot: Value =
+        serde_json::from_str(&artifact.render_json().expect("render")).expect("json");
+    let nodes = snapshot["nodes"].as_array().expect("nodes");
+    let proof_node = nodes
+        .iter()
+        .find(|node| node["id"] == "verified_claim")
+        .expect("proof node");
+    assert_eq!(
+        proof_node["proof_obligations"],
+        json!([{
+            "check": "claim-holds",
+            "component": "crate::claim",
+            "harness": "claim_holds",
+            "sources": ["src/lib.rs", "src/other.rs"],
+            "command": "cargo test -q claim_holds",
+            "line": 3
+        }])
+    );
+    let plain_node = nodes
+        .iter()
+        .find(|node| node["id"] == "plain")
+        .expect("plain node");
+    assert!(plain_node.get("proof_obligations").is_none());
+}

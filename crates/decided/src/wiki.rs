@@ -41,6 +41,8 @@ pub struct Note {
     pub substitutions: Vec<Substitution>,
     /// Named `sql check=` / `sql ready=` fenced blocks in source order.
     pub sql_blocks: Vec<SqlBlock>,
+    /// Named `proof check=` fenced blocks in source order.
+    pub proof_blocks: Vec<ProofBlock>,
 }
 
 impl Note {
@@ -72,6 +74,33 @@ impl Note {
     pub fn ready_block(&self, name: &str) -> Option<&SqlBlock> {
         self.ready_blocks().find(|block| block.name == name)
     }
+
+    /// Iterate over named `proof check=` blocks.
+    pub fn proof_blocks(&self) -> impl Iterator<Item = &ProofBlock> {
+        self.proof_blocks.iter()
+    }
+
+    /// Find a named `proof check=` block.
+    pub fn proof_block(&self, name: &str) -> Option<&ProofBlock> {
+        self.proof_blocks.iter().find(|block| block.name == name)
+    }
+}
+
+/// A named fenced proof block declaring an external proof obligation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProofBlock {
+    /// Check name from `proof check=<name>`.
+    pub name: String,
+    /// Component under proof, e.g. a Rust module path.
+    pub component: String,
+    /// Proof harness entry point.
+    pub harness: String,
+    /// Relative source paths covered by the proof, in declaration order.
+    pub sources: Vec<String>,
+    /// Free-form command that runs the proof harness.
+    pub command: String,
+    /// 1-based line number of the opening fence.
+    pub line: usize,
 }
 
 /// A mention (`[[x]]`) or justification (`![[x]]`) link target.
@@ -391,37 +420,62 @@ fn parse_note_inner(id: &str, path: Option<&Path>, source: &str) -> Result<Note,
         if let Some(open) = &mut fence {
             if is_fence_close(line, open.ch, open.count) {
                 let finished = fence.take().expect("fence checked above");
-                if let Some(sql_header) = finished.sql {
-                    let sql_lines: Vec<String> = finished
-                        .lines
-                        .iter()
-                        .map(|(_, line)| line.clone())
-                        .collect();
-                    let line_numbers: Vec<usize> =
-                        finished.lines.iter().map(|(line_no, _)| *line_no).collect();
-                    let sql = sql_lines.join("\n");
-                    let block = parse_sql_block(
-                        id,
-                        source_path.as_deref(),
-                        finished.line,
-                        &sql,
-                        &line_numbers,
-                        sql_header.kind,
-                        sql_header.name,
-                    )?;
-                    if note
-                        .sql_blocks
-                        .iter()
-                        .any(|existing| existing.name == block.name)
-                    {
-                        return Err(parse_error(
+                match finished.header {
+                    Some(FenceHeader::Sql(sql_header)) => {
+                        let sql_lines: Vec<String> = finished
+                            .lines
+                            .iter()
+                            .map(|(_, line)| line.clone())
+                            .collect();
+                        let line_numbers: Vec<usize> =
+                            finished.lines.iter().map(|(line_no, _)| *line_no).collect();
+                        let sql = sql_lines.join("\n");
+                        let block = parse_sql_block(
                             id,
                             source_path.as_deref(),
                             finished.line,
-                            format!("duplicate SQL block name `{}`", block.name),
-                        ));
+                            &sql,
+                            &line_numbers,
+                            sql_header.kind,
+                            sql_header.name,
+                        )?;
+                        if note
+                            .sql_blocks
+                            .iter()
+                            .any(|existing| existing.name == block.name)
+                        {
+                            return Err(parse_error(
+                                id,
+                                source_path.as_deref(),
+                                finished.line,
+                                format!("duplicate SQL block name `{}`", block.name),
+                            ));
+                        }
+                        note.sql_blocks.push(block);
                     }
-                    note.sql_blocks.push(block);
+                    Some(FenceHeader::Proof { name }) => {
+                        let block = parse_proof_block(
+                            id,
+                            source_path.as_deref(),
+                            finished.line,
+                            name,
+                            &finished.lines,
+                        )?;
+                        if note
+                            .proof_blocks
+                            .iter()
+                            .any(|existing| existing.name == block.name)
+                        {
+                            return Err(parse_error(
+                                id,
+                                source_path.as_deref(),
+                                finished.line,
+                                format!("duplicate proof block name `{}`", block.name),
+                            ));
+                        }
+                        note.proof_blocks.push(block);
+                    }
+                    None => {}
                 }
                 continue;
             }
@@ -431,12 +485,12 @@ fn parse_note_inner(id: &str, path: Option<&Path>, source: &str) -> Result<Note,
         }
 
         if let Some((ch, count, info)) = parse_fence_open(line) {
-            let sql_header = parse_fence_info(id, source_path.as_deref(), line_no, &info)?;
+            let header = parse_fence_info(id, source_path.as_deref(), line_no, &info)?;
             fence = Some(OpenFence {
                 ch,
                 count,
                 line: line_no,
-                sql: sql_header,
+                header,
                 lines: Vec::new(),
             });
             continue;
@@ -446,7 +500,11 @@ fn parse_note_inner(id: &str, path: Option<&Path>, source: &str) -> Result<Note,
     }
 
     if let Some(open) = fence {
-        let kind = if open.sql.is_some() { "SQL " } else { "" };
+        let kind = match open.header {
+            Some(FenceHeader::Sql(_)) => "SQL ",
+            Some(FenceHeader::Proof { .. }) => "proof ",
+            None => "",
+        };
         return Err(parse_error(
             id,
             source_path.as_deref(),
@@ -462,8 +520,13 @@ struct OpenFence {
     ch: char,
     count: usize,
     line: usize,
-    sql: Option<SqlHeader>,
+    header: Option<FenceHeader>,
     lines: Vec<(usize, String)>,
+}
+
+enum FenceHeader {
+    Sql(SqlHeader),
+    Proof { name: String },
 }
 
 struct SqlHeader {
@@ -519,9 +582,9 @@ fn parse_fence_info(
     path: Option<&Path>,
     line: usize,
     info: &str,
-) -> Result<Option<SqlHeader>, WikiError> {
+) -> Result<Option<FenceHeader>, WikiError> {
     let trimmed = info.trim();
-    if trimmed.is_empty() || trimmed == "sql" {
+    if trimmed.is_empty() || trimmed == "sql" || trimmed == "proof" {
         if trimmed == "sql" {
             return Err(parse_error(
                 note_id,
@@ -530,13 +593,59 @@ fn parse_fence_info(
                 "SQL fenced blocks must be named as `sql check=<name>` or `sql ready=<name>`",
             ));
         }
+        if trimmed == "proof" {
+            return Err(parse_error(
+                note_id,
+                path,
+                line,
+                "proof fenced blocks must be named as `proof check=<name>`",
+            ));
+        }
         return Ok(None);
     }
 
     let mut parts = trimmed.split_whitespace();
     let first = parts.next().unwrap_or_default();
-    if first != "sql" {
+    if first != "sql" && first != "proof" {
         return Ok(None);
+    }
+
+    if first == "proof" {
+        let declaration = parts.next().ok_or_else(|| {
+            parse_error(
+                note_id,
+                path,
+                line,
+                "proof fenced blocks must be named as `proof check=<name>`",
+            )
+        })?;
+        if parts.next().is_some() {
+            return Err(parse_error(
+                note_id,
+                path,
+                line,
+                format!("unexpected extra attributes in proof fenced block header `{trimmed}`"),
+            ));
+        }
+        let raw_name = declaration.strip_prefix("check=").ok_or_else(|| {
+            parse_error(
+                note_id,
+                path,
+                line,
+                format!("proof fenced block must declare `check=<name>`, found `{declaration}`"),
+            )
+        })?;
+        validate_proof_check_name(raw_name).map_err(|reason| {
+            parse_error(
+                note_id,
+                path,
+                line,
+                format!("invalid proof check name `{raw_name}`: {reason}"),
+            )
+        })?;
+        return Ok(Some(FenceHeader::Proof {
+            name: raw_name.to_string(),
+        }));
     }
 
     let declaration = parts.next().ok_or_else(|| {
@@ -580,10 +689,10 @@ fn parse_fence_info(
         )
     })?;
 
-    Ok(Some(SqlHeader {
+    Ok(Some(FenceHeader::Sql(SqlHeader {
         kind,
         name: raw_name.to_string(),
-    }))
+    })))
 }
 
 fn validate_sql_block_name(name: &str) -> Result<(), String> {
@@ -599,6 +708,205 @@ fn validate_sql_block_name(name: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn validate_proof_check_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("check name cannot be empty".to_string());
+    }
+    if let Some(bad) = name
+        .chars()
+        .find(|ch| !(ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-'))
+    {
+        return Err(format!(
+            "character `{bad}` is not allowed; use ASCII letters, digits, underscores, or hyphens"
+        ));
+    }
+    Ok(())
+}
+
+fn parse_proof_block(
+    note_id: &str,
+    path: Option<&Path>,
+    opening_line: usize,
+    name: String,
+    lines: &[(usize, String)],
+) -> Result<ProofBlock, WikiError> {
+    let mut component: Option<String> = None;
+    let mut harness: Option<String> = None;
+    let mut sources: Option<Vec<String>> = None;
+    let mut command: Option<String> = None;
+
+    for (line_no, raw) in lines {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((raw_key, raw_value)) = trimmed.split_once('=') else {
+            return Err(parse_error(
+                note_id,
+                path,
+                *line_no,
+                format!(
+                    "malformed proof block line in `{name}`: expected `key = value`, found `{trimmed}`"
+                ),
+            ));
+        };
+        let key = raw_key.trim();
+        let value = raw_value.trim();
+        if key.is_empty() {
+            return Err(parse_error(
+                note_id,
+                path,
+                *line_no,
+                format!("malformed proof block line in `{name}`: missing key before `=`"),
+            ));
+        }
+        if value.is_empty() {
+            return Err(parse_error(
+                note_id,
+                path,
+                *line_no,
+                format!("proof block `{name}` key `{key}` must have a non-empty value"),
+            ));
+        }
+        match key {
+            "component" => {
+                if component.replace(value.to_string()).is_some() {
+                    return Err(parse_error(
+                        note_id,
+                        path,
+                        *line_no,
+                        format!("duplicate key `component` in proof block `{name}`"),
+                    ));
+                }
+            }
+            "harness" => {
+                if harness.replace(value.to_string()).is_some() {
+                    return Err(parse_error(
+                        note_id,
+                        path,
+                        *line_no,
+                        format!("duplicate key `harness` in proof block `{name}`"),
+                    ));
+                }
+            }
+            "sources" => {
+                if sources.is_some() {
+                    return Err(parse_error(
+                        note_id,
+                        path,
+                        *line_no,
+                        format!("duplicate key `sources` in proof block `{name}`"),
+                    ));
+                }
+                sources = Some(parse_proof_sources(note_id, path, *line_no, &name, value)?);
+            }
+            "command" => {
+                if command.replace(value.to_string()).is_some() {
+                    return Err(parse_error(
+                        note_id,
+                        path,
+                        *line_no,
+                        format!("duplicate key `command` in proof block `{name}`"),
+                    ));
+                }
+            }
+            other => {
+                return Err(parse_error(
+                    note_id,
+                    path,
+                    *line_no,
+                    format!(
+                        "unknown key `{other}` in proof block `{name}`; expected component, harness, sources, or command"
+                    ),
+                ));
+            }
+        }
+    }
+
+    let required = [
+        ("component", component.is_none()),
+        ("harness", harness.is_none()),
+        ("sources", sources.is_none()),
+        ("command", command.is_none()),
+    ];
+    if let Some((missing, _)) = required.iter().find(|(_, missing)| *missing) {
+        return Err(parse_error(
+            note_id,
+            path,
+            opening_line,
+            format!("proof block `{name}` is missing required key `{missing}`"),
+        ));
+    }
+
+    Ok(ProofBlock {
+        name,
+        component: component.expect("required key checked"),
+        harness: harness.expect("required key checked"),
+        sources: sources.expect("required key checked"),
+        command: command.expect("required key checked"),
+        line: opening_line,
+    })
+}
+
+fn parse_proof_sources(
+    note_id: &str,
+    path: Option<&Path>,
+    line_no: usize,
+    block_name: &str,
+    raw: &str,
+) -> Result<Vec<String>, WikiError> {
+    let mut sources = Vec::new();
+    for segment in raw.split(',') {
+        let source = segment.trim();
+        if source.is_empty() {
+            return Err(parse_error(
+                note_id,
+                path,
+                line_no,
+                format!("proof block `{block_name}` has an empty source path"),
+            ));
+        }
+        let source_path = Path::new(source);
+        if source_path.is_absolute() || source.starts_with('/') || source.starts_with('\\') {
+            return Err(parse_error(
+                note_id,
+                path,
+                line_no,
+                format!(
+                    "proof block `{block_name}` source path `{source}` must be relative to the wiki root"
+                ),
+            ));
+        }
+        for component in source_path.components() {
+            match component {
+                std::path::Component::ParentDir => {
+                    return Err(parse_error(
+                        note_id,
+                        path,
+                        line_no,
+                        format!(
+                            "proof block `{block_name}` source path `{source}` must not contain `..`"
+                        ),
+                    ));
+                }
+                std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                    return Err(parse_error(
+                        note_id,
+                        path,
+                        line_no,
+                        format!(
+                            "proof block `{block_name}` source path `{source}` must be relative to the wiki root"
+                        ),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        sources.push(source.to_string());
+    }
+    Ok(sources)
 }
 
 fn parse_sql_block(
@@ -1238,5 +1546,93 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["imu_cutoff", "as_of", "as_of"]);
         assert_eq!(block.code_parameters().count(), 1);
+    }
+
+    #[test]
+    fn parses_proof_blocks_and_mixes_with_prose_and_sql() {
+        let note = parse_note(
+            "dispatch",
+            "Dispatch never sheds critical load. See [[decision]].\n\n```proof check=dispatch-never-sheds-critical\ncomponent = microgrid_controller::dispatch\nharness = dispatch_never_sheds_critical\nsources = crates/controller/src/lib.rs, crates/proofs/src/lib.rs\ncommand = cargo run -q -p microgrid-proofs -- dispatch_never_sheds_critical\n```\n\n```sql check=shape\nSELECT 1\n```\n",
+        )
+        .expect("note with proof block should parse");
+        assert_eq!(note.mentions[0].target, "decision");
+        assert_eq!(note.sql_blocks.len(), 1);
+        assert_eq!(note.proof_blocks().count(), 1);
+        let proof = note
+            .proof_block("dispatch-never-sheds-critical")
+            .expect("proof block");
+        assert_eq!(proof.component, "microgrid_controller::dispatch");
+        assert_eq!(proof.harness, "dispatch_never_sheds_critical");
+        assert_eq!(
+            proof.sources,
+            vec![
+                "crates/controller/src/lib.rs".to_string(),
+                "crates/proofs/src/lib.rs".to_string()
+            ]
+        );
+        assert_eq!(
+            proof.command,
+            "cargo run -q -p microgrid-proofs -- dispatch_never_sheds_critical"
+        );
+        assert_eq!(proof.line, 3);
+        assert!(note.proof_block("missing").is_none());
+    }
+
+    #[test]
+    fn rejects_malformed_and_invalid_proof_blocks() {
+        let cases = [
+            (
+                "```proof check=a\ncomponent = c\nharness = h\nsources = src/lib.rs\nunknown = x\ncommand = check\n```\n",
+                "unknown key",
+            ),
+            (
+                "```proof check=a\ncomponent = c\nharness = h\nsources = src/lib.rs\n```\n",
+                "missing required key `command`",
+            ),
+            (
+                "```proof check=a\ncomponent = c\nharness = h\nsources = src/lib.rs\ncommand =\n```\n",
+                "non-empty value",
+            ),
+            (
+                "```proof check=a\ncomponent = c\ncomponent = c2\nharness = h\nsources = src/lib.rs\ncommand = check\n```\n",
+                "duplicate key `component`",
+            ),
+            (
+                "```proof check=a\ncomponent = c\nnot a key value line\nharness = h\nsources = src/lib.rs\ncommand = check\n```\n",
+                "malformed proof block line",
+            ),
+            (
+                "```proof check=a\ncomponent = c\nharness = h\nsources = src/lib.rs, , src/other.rs\ncommand = check\n```\n",
+                "empty source path",
+            ),
+            (
+                "```proof check=a\ncomponent = c\nharness = h\nsources = /etc/passwd\ncommand = check\n```\n",
+                "must be relative",
+            ),
+            (
+                "```proof check=a\ncomponent = c\nharness = h\nsources = ../outside.rs\ncommand = check\n```\n",
+                "must not contain `..`",
+            ),
+            (
+                "```proof check=a\ncomponent = c\nharness = h\nsources = src/lib.rs\ncommand = check\n```\n\n```proof check=a\ncomponent = c\nharness = h\nsources = src/lib.rs\ncommand = check\n```\n",
+                "duplicate proof block name",
+            ),
+            (
+                "```proof\ncomponent = c\nharness = h\nsources = src/lib.rs\ncommand = check\n```\n",
+                "must be named as `proof check=<name>`",
+            ),
+            (
+                "```proof ready=a\ncomponent = c\nharness = h\nsources = src/lib.rs\ncommand = check\n```\n",
+                "must declare `check=<name>`",
+            ),
+        ];
+        for (source, expected) in cases {
+            let error = parse_note("a", source).expect_err("invalid proof block should fail");
+            assert!(
+                error.to_string().contains(expected),
+                "expected `{expected}` in error: {error}"
+            );
+            assert!(error.line().is_some(), "error should carry a line: {error}");
+        }
     }
 }

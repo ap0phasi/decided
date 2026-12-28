@@ -188,6 +188,23 @@ impl Manifest {
     }
 }
 
+/// One proof obligation attached to a graph node.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ProofObligation {
+    /// Proof check name from `proof check=<name>`.
+    pub check: String,
+    /// Component under proof.
+    pub component: String,
+    /// Proof harness entry point.
+    pub harness: String,
+    /// Relative source paths covered by the proof, in declaration order.
+    pub sources: Vec<String>,
+    /// Free-form command that runs the proof harness.
+    pub command: String,
+    /// 1-based line number where the proof block was declared.
+    pub line: usize,
+}
+
 /// One node in the generated graph artifact.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct GraphNode {
@@ -197,6 +214,9 @@ pub struct GraphNode {
     pub value_kind: Option<String>,
     /// Code site of the first value site when present.
     pub code_site: Option<CodeSite>,
+    /// Proof obligations declared on the note; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proof_obligations: Vec<ProofObligation>,
 }
 
 /// One directed edge in the generated graph artifact.
@@ -241,6 +261,23 @@ impl GraphArtifact {
             .keys()
             .map(|id| {
                 let site = site_by_note.get(id.as_str()).copied();
+                let proof_obligations = graph
+                    .notes
+                    .get(id)
+                    .map(|note| {
+                        note.proof_blocks
+                            .iter()
+                            .map(|block| ProofObligation {
+                                check: block.name.clone(),
+                                component: block.component.clone(),
+                                harness: block.harness.clone(),
+                                sources: block.sources.clone(),
+                                command: block.command.clone(),
+                                line: block.line,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 GraphNode {
                     id: id.clone(),
                     value_kind: site.map(|site| match site.kind {
@@ -253,6 +290,7 @@ impl GraphArtifact {
                         line: site.line,
                         column: site.column,
                     }),
+                    proof_obligations,
                 }
             })
             .collect();

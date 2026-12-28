@@ -371,3 +371,48 @@ fn accept_locks_include_data_flow_dependencies_from_derive() {
         Some(&decided::status::Status::Unaccepted)
     );
 }
+
+#[test]
+fn graph_manifest_cli_emits_additive_proof_obligations() {
+    let fixture = Fixture::new("proof-obligations");
+    fixture.write(
+        "wiki/verified_claim.md",
+        "Verified claim.\n\n```proof check=claim-holds\ncomponent = crate::claim\nharness = claim_holds\nsources = src/lib.rs, src/other.rs\ncommand = cargo test -q claim_holds\n```\n",
+    );
+    fixture.write("src/lib.rs", "fn f() {}\n");
+    let output = fixture.command(&[
+        "graph",
+        "--wiki-dir",
+        fixture.wiki.to_str().unwrap(),
+        "--scan",
+        fixture.base.to_str().unwrap(),
+        "--output",
+        fixture.base.join("proof-graph.json").to_str().unwrap(),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let graph_json: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.base.join("proof-graph.json")).unwrap())
+            .unwrap();
+    let node = graph_json["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == "verified_claim")
+        .expect("proof node");
+    assert_eq!(
+        node["proof_obligations"],
+        serde_json::json!([{
+            "check": "claim-holds",
+            "component": "crate::claim",
+            "harness": "claim_holds",
+            "sources": ["src/lib.rs", "src/other.rs"],
+            "command": "cargo test -q claim_holds",
+            "line": 3
+        }])
+    );
+}
