@@ -52,8 +52,7 @@ pub struct CheckOptions {
     /// Code/manifest values available to SQL parameters and lock hashing.
     pub values: QueryParams,
     /// Explicit set of provisional/open note IDs. When `None`, notes with a
-    /// `sql ready=` block are treated as provisional until source scanning is
-    /// wired by the graph/manifest workstream.
+    /// `sql ready=` block or an `open!` scan site are treated as provisional.
     pub provisional_ids: Option<BTreeSet<String>>,
     /// Optional explicit decision note IDs checked for exactly one `decided!`.
     pub decision_ids: Option<BTreeSet<String>>,
@@ -678,7 +677,7 @@ pub fn execute_accept(options: &AcceptOptions) -> Result<AcceptReport, CheckErro
 }
 
 /// Compute current locks for every note, recursively hashing each note's
-/// justification dependencies' current lock hashes.
+/// justification and data-flow dependencies' current lock hashes.
 #[must_use]
 pub fn compute_current_locks(
     wiki: &Wiki,
@@ -709,14 +708,23 @@ fn compute_lock_recursive(
     }
     let note = wiki.get(note_id)?;
     visiting.push(note_id.to_string());
+    let mut dependencies: Vec<String> = graph
+        .justification_dependencies(note_id)
+        .into_iter()
+        .chain(graph.data_flow_dependencies(note_id))
+        .map(str::to_owned)
+        .collect();
+    dependencies.sort();
+    dependencies.dedup();
+
     let mut dependency_hashes = BTreeMap::new();
-    for dependency in graph.justification_dependencies(note_id) {
+    for dependency in dependencies {
         if dependency == note_id {
             continue;
         }
-        if let Some(lock) = compute_lock_recursive(dependency, wiki, graph, values, memo, visiting)
+        if let Some(lock) = compute_lock_recursive(&dependency, wiki, graph, values, memo, visiting)
         {
-            dependency_hashes.insert(dependency.to_string(), lock.hash);
+            dependency_hashes.insert(dependency, lock.hash);
         }
     }
     visiting.pop();

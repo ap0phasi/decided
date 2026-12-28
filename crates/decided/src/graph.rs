@@ -91,9 +91,8 @@ impl MacroKind {
 
 /// A recorded code call site for a note.
 ///
-/// Source-scanning workstreams produce these records and pass them to
-/// [`Graph::from_wiki_with_call_sites`] or
-/// [`validate_call_sites_with_decisions`].
+/// Source scanning produces these records and passes them to the graph
+/// constructors and validation helpers.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CallSite {
     /// Note ID passed as the first macro argument.

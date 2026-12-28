@@ -3,16 +3,16 @@
 //!
 //! This crate provides the transparent [`Decided<T>`](Decided) and
 //! [`Open<T>`](Open) value carriers plus the `decided!`, `open!`, and `derive!`
-//! macros. Downstream workstreams extend the module entry points declared here
-//! with the wiki parser, graph validation, DuckDB execution, acceptance locks,
-//! status computation, ledger output, manifest generation, and Beads runner.
+//! macros, along with the wiki parser, graph validation, DuckDB execution,
+//! acceptance locks, status computation, ledger output, manifest generation,
+//! and Beads runner.
 
 pub mod value;
 
 pub use decided_macros::{decided, derive, open};
 pub use value::{Decided, Open};
 
-// Stable module entry points reserved for the remaining workstreams.
+// Core module entry points.
 pub mod beads;
 pub mod db;
 pub mod graph;

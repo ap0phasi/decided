@@ -47,33 +47,36 @@ pub const DEFAULT_MEMORY_LIMIT: &str = "256MB";
 /// Conservative default DuckDB worker thread count used by the sandbox.
 pub const DEFAULT_THREADS: i64 = 2;
 
-/// Top-level keywords that are never allowed in a check/ready statement.
-const FORBIDDEN_TOP_LEVEL_KEYWORDS: &[&str] = &[
-    "insert",
-    "update",
-    "delete",
-    "merge",
-    "truncate",
-    "create",
-    "drop",
-    "alter",
-    "copy",
-    "attach",
-    "detach",
-    "pragma",
-    "call",
-    "install",
-    "load",
-    "export",
-    "import",
-    "set",
-    "reset",
-    "vacuum",
-    "checkpoint",
-    "begin",
-    "commit",
-    "rollback",
-    "into",
+/// Keywords that are never allowed in a check/ready statement. Shared with
+/// the wiki parser so both validation layers reject the same keyword set.
+pub(crate) const FORBIDDEN_SQL_KEYWORDS: &[&str] = &[
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "MERGE",
+    "TRUNCATE",
+    "CREATE",
+    "DROP",
+    "ALTER",
+    "COPY",
+    "ATTACH",
+    "DETACH",
+    "PRAGMA",
+    "CALL",
+    "INSTALL",
+    "LOAD",
+    "EXPORT",
+    "IMPORT",
+    "SET",
+    "RESET",
+    "VACUUM",
+    "CHECKPOINT",
+    "BEGIN",
+    "COMMIT",
+    "ROLLBACK",
+    "GRANT",
+    "REVOKE",
+    "INTO",
 ];
 
 /// Non-`read_*` table functions that access external state.
@@ -703,8 +706,9 @@ fn validate_select_tokens(tokens: &[Token]) -> Result<(), DbError> {
             TokenKind::RParen => depth = depth.saturating_sub(1),
             TokenKind::Word(word) => {
                 let lower = word.to_ascii_lowercase();
+                let upper = word.to_ascii_uppercase();
                 if depth == 0 {
-                    if FORBIDDEN_TOP_LEVEL_KEYWORDS.contains(&lower.as_str()) {
+                    if FORBIDDEN_SQL_KEYWORDS.contains(&upper.as_str()) {
                         return Err(DbError::InvalidQuery(format!(
                             "statement keyword `{lower}` is not allowed in a read-only SELECT"
                         )));

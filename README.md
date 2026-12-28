@@ -113,7 +113,10 @@ Each block must contain exactly one read-only `SELECT` (or `WITH ... SELECT`)
 statement; multi-statement, mutating, and direct external-access queries are
 rejected. For a `check`, zero rows passes, any returned row fails, and a query
 or missing-data error fails. For a `ready`, returned rows mean `READY` (there is
-input to decide with) and zero rows mean `WAITING`.
+input to decide with), zero rows mean `WAITING`, and a query validation or
+execution error reports `ERROR`. Expected-date `LATE` classification is not
+implemented in this starter build; encode timing policy in the `ready` query
+and its source view.
 
 `sources.sql` declares the only external views available to queries using
 single `CREATE VIEW` statements. DuckDB executes with a temporary read-only
@@ -131,7 +134,9 @@ temporary storage disabled.
   for `imu_cutoff`, `overload_drop_oldest`, `peak_flow`, and `baffle_factor`.
 - `open!("id", assume: value)` verifies the note and produces an
   `Open::new(value)`, marking the value provisional. It is used for
-  `contact_time`.
+  `contact_time`. Closing an open decision is an explicit human edit from
+  `open!` to `decided!` followed by `wiki accept`; `wiki beads sync` never
+  accepts a decision automatically.
 - `derive!("id", |upstream_a, upstream_b| expression)` verifies the note,
   passes each upstream binding's `.value` into the closure, wraps the result in
   `Decided`, and records data-flow edges. The upstream parameters must name
@@ -167,9 +172,13 @@ Statuses follow deterministic precedence:
 | --- | --- |
 | `PROVISIONAL` | The note is open, or something it rests on/is computed from is `PROVISIONAL`. |
 | `FAIL` | Any SQL check for the note returned rows or could not run. |
-| `UNACCEPTED` | The note, code value, or dependency lock changed since acceptance. |
-| `SUSPECT` | A dependency the note rests on or is computed from is not `OK`. |
+| `UNACCEPTED` | The note or code value changed since acceptance, or a healthy dependency only leaves a stale recorded dependency hash. |
+| `SUSPECT` | A dependency the note rests on or is computed from is not `OK` (including `FAIL` or `UNACCEPTED`). |
 | `OK` | Lock matches and all checks return no rows and dependencies are `OK`. |
+
+A changed dependency consequently reports `SUSPECT` while that dependency is
+non-`OK`; once the dependency is healthy again, the derived note reports
+`UNACCEPTED` until it is re-accepted.
 
 Draft mode permits provisional values. Release mode rejects any provisional
 decision and returns exit code `1`. Other exit codes are `0` for success and

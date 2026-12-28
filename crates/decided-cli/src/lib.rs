@@ -31,9 +31,6 @@ pub use check::{
 
 /// Exit code returned for usage errors.
 pub const EXIT_USAGE: u8 = 2;
-/// Exit code returned by delegated subcommands whose implementation belongs to
-/// a later workstream.
-pub const EXIT_NOT_IMPLEMENTED: u8 = 3;
 
 /// Usage text for the `wiki` command.
 pub const USAGE: &str = "\
@@ -51,7 +48,6 @@ Exit codes:
   0  success
   1  check failure, release-rejected provisional decision, validation/output error, or Beads sync error
   2  usage error
-  3  delegated command not implemented in this workstream
 
 `wiki graph` and `wiki manifest` perform a fresh `syn` source scan on every
 run. Outputs default under the artifact root (default

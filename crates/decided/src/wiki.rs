@@ -645,7 +645,6 @@ where
     let mut stripped = String::with_capacity(sql.len());
     let mut state = SqlLex::Normal;
     let mut i = 0;
-    let mut rel_line = 0;
 
     while i < chars.len() {
         let ch = chars[i];
@@ -654,7 +653,6 @@ where
                 state = SqlLex::Normal;
             }
             stripped.push('\n');
-            rel_line += 1;
             i += 1;
             continue;
         }
@@ -809,39 +807,11 @@ where
         }
     }
 
-    // Keep the `rel_line` variable meaningful for future diagnostics without
-    // warning about it being assigned but never used on some toolchains.
-    let _ = rel_line;
-
     Ok(())
 }
 
 fn is_mutating_sql_keyword(word: &str) -> bool {
-    matches!(
-        word,
-        "INSERT"
-            | "UPDATE"
-            | "DELETE"
-            | "MERGE"
-            | "DROP"
-            | "ALTER"
-            | "CREATE"
-            | "COPY"
-            | "ATTACH"
-            | "DETACH"
-            | "SET"
-            | "PRAGMA"
-            | "CALL"
-            | "LOAD"
-            | "INSTALL"
-            | "EXPORT"
-            | "IMPORT"
-            | "TRUNCATE"
-            | "VACUUM"
-            | "CHECKPOINT"
-            | "GRANT"
-            | "REVOKE"
-    )
+    crate::db::FORBIDDEN_SQL_KEYWORDS.contains(&word)
 }
 
 fn scan_sql_parameters<F>(
@@ -1224,6 +1194,33 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("read-only SELECT"));
+    }
+
+    #[test]
+    fn shared_forbidden_sql_keywords_rejected_by_wiki_and_db_layers() {
+        let params = crate::db::QueryParams::new();
+        for keyword in crate::db::FORBIDDEN_SQL_KEYWORDS {
+            let lower = keyword.to_ascii_lowercase();
+            let wiki_sql = format!("WITH x AS (SELECT 1 AS v {lower}) SELECT * FROM x");
+            let line = |_| 1usize;
+            assert!(
+                validate_readonly_sql(
+                    "note",
+                    Some(std::path::Path::new("note.md")),
+                    1,
+                    "check",
+                    &wiki_sql,
+                    &line,
+                )
+                .is_err(),
+                "wiki validation should reject `{keyword}`"
+            );
+            let db_sql = format!("SELECT 1 {lower} x");
+            assert!(
+                crate::db::prepare_query(&db_sql, &params).is_err(),
+                "DB validation should reject `{keyword}`"
+            );
+        }
     }
 
     #[test]

@@ -287,3 +287,87 @@ fn check_uses_manifest_values_for_sql_parameters_and_locks() {
     assert_eq!(rerun_report.check_failures, 1);
     assert_eq!(rerun_report.notes[0].queries[0].status, "FAIL");
 }
+
+#[test]
+fn accept_locks_include_data_flow_dependencies_from_derive() {
+    let fixture = Fixture::new("data-flow-locks");
+    fixture.standard_wiki();
+    fixture.write(
+        "wiki/tank_volume.md",
+        "Derived tank volume.\n\n```sql check=always-ok\nSELECT * FROM t WHERE x <> 1\n```\n",
+    );
+
+    let accept = |note: &str| {
+        let output = fixture.command(&[
+            "accept",
+            note,
+            "--wiki-dir",
+            fixture.wiki.to_str().unwrap(),
+            "--sources",
+            fixture.sources.to_str().unwrap(),
+            "--ledger",
+            fixture.ledger.to_str().unwrap(),
+        ]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "accept {note} stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let check = || {
+        let output = fixture.command(&[
+            "check",
+            "--json",
+            "--draft",
+            "--wiki-dir",
+            fixture.wiki.to_str().unwrap(),
+            "--sources",
+            fixture.sources.to_str().unwrap(),
+            "--ledger",
+            fixture.ledger.to_str().unwrap(),
+        ]);
+        parse_json_report::<CheckReport>(&output)
+    };
+
+    for note in ["peak_flow", "tank_layout", "baffle_factor", "tank_volume"] {
+        accept(note);
+    }
+    let baseline = check();
+    assert_eq!(
+        baseline.statuses.get("tank_volume"),
+        Some(&decided::status::Status::Ok)
+    );
+
+    fixture.write(
+        "src/main.rs",
+        "fn main() {\n\
+         \x20   let flow = decided!(\"peak_flow\", LitresPerSec(50.0));\n\
+         \x20   let baffle = decided!(\"baffle_factor\", 0.5);\n\
+         \x20   let tank = derive!(\"tank_volume\", |flow, baffle|\n\
+         \x20       contact_volume(flow, baffle));\n\
+         }\n",
+    );
+    let changed = check();
+    assert_eq!(
+        changed.statuses.get("peak_flow"),
+        Some(&decided::status::Status::Unaccepted)
+    );
+    assert_eq!(
+        changed.statuses.get("tank_volume"),
+        Some(&decided::status::Status::Suspect)
+    );
+
+    // Re-accepting the upstream value restores it to OK, but the derived note
+    // lock must still change because it includes data-flow dependencies.
+    accept("peak_flow");
+    let upstream_ok = check();
+    assert_eq!(
+        upstream_ok.statuses.get("peak_flow"),
+        Some(&decided::status::Status::Ok)
+    );
+    assert_eq!(
+        upstream_ok.statuses.get("tank_volume"),
+        Some(&decided::status::Status::Unaccepted)
+    );
+}
