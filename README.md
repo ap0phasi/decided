@@ -11,6 +11,10 @@ implementation lives in the Rust workspace under `crates/`, with worked example
 notes in `wiki/`, sample evidence in `evidence/`, and compiled example call
 sites in `examples/worked/`.
 
+**New here?** Follow the [quickstart](docs/quickstart.md): it starts from a
+small real Rust program with hard-coded judgment calls, adds Decided step by
+step, runs the checks, and demonstrates failure and change propagation.
+
 ## Repository layout
 
 - `crates/decided/` — value types, Markdown wiki parser, graph validation,
@@ -19,6 +23,7 @@ sites in `examples/worked/`.
 - `crates/decided-macros/` — `decided!`, `open!`, and `derive!` proc macros.
 - `crates/decided-cli/` — the `wiki` binary (`wiki check`, `wiki accept`,
   `wiki graph`, `wiki manifest`, `wiki beads sync`).
+- `docs/quickstart.md` — self-contained walkthrough on a small Rust project.
 - `wiki/` — worked example notes for the IMU pipeline and tank planning.
 - `examples/worked/` — compiled Rust call sites that exercise the worked notes.
 - `evidence/` — sample data declared by `sources.sql`.
