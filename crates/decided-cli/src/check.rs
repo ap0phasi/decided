@@ -277,6 +277,19 @@ pub enum CheckError {
     Scan(ScanError),
     /// Manifest value conversion error.
     Manifest(ManifestError),
+    /// A manifest value is outside its unit's scanned admissible range.
+    AdmissibleRange {
+        /// Manifest note ID.
+        note_id: String,
+        /// Unit type name.
+        unit: String,
+        /// Manifest numeric value.
+        value: f64,
+        /// Inclusive lower bound.
+        min: f64,
+        /// Inclusive upper bound.
+        max: f64,
+    },
 }
 
 impl fmt::Display for CheckError {
@@ -292,6 +305,16 @@ impl fmt::Display for CheckError {
             Self::Json(error) => write!(f, "JSON error: {error}"),
             Self::Scan(error) => write!(f, "{error}"),
             Self::Manifest(error) => write!(f, "{error}"),
+            Self::AdmissibleRange {
+                note_id,
+                unit,
+                value,
+                min,
+                max,
+            } => write!(
+                f,
+                "note `{note_id}` value {value} {unit} is outside admissible range [{min}, {max}]"
+            ),
         }
     }
 }
@@ -382,6 +405,37 @@ fn merge_manifest_values(
     Ok(params)
 }
 
+fn validate_admissible_ranges(manifest: &Manifest) -> Result<(), CheckError> {
+    for entry in &manifest.entries {
+        if entry.kind == "derive" {
+            continue;
+        }
+        let Some(unit) = entry.unit.as_deref() else {
+            continue;
+        };
+        let Some(value) = entry.value.as_f64() else {
+            continue;
+        };
+        let Some(range) = manifest
+            .admissible_ranges
+            .iter()
+            .find(|range| range.unit == unit)
+        else {
+            continue;
+        };
+        if value < range.min || value > range.max {
+            return Err(CheckError::AdmissibleRange {
+                note_id: entry.id.clone(),
+                unit: unit.to_string(),
+                value,
+                min: range.min,
+                max: range.max,
+            });
+        }
+    }
+    Ok(())
+}
+
 fn build_graph_with_scan(
     wiki: &Wiki,
     scan: &SourceScan,
@@ -413,6 +467,7 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
     let scan = run_source_scan(&options.source_roots, &options.root, options.scan_sources)?;
     let graph = build_graph_with_scan(&wiki, &scan, &options.call_sites, &options.decision_ids)?;
     let manifest = Manifest::from_scan(&scan);
+    validate_admissible_ranges(&manifest)?;
     let merged_values = merge_manifest_values(&manifest, &options.values)?;
 
     let current_locks = compute_current_locks(&wiki, &graph, &merged_values);

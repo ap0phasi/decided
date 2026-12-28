@@ -225,6 +225,7 @@ fn scans_macros_and_builds_snapshot_graph_and_manifest() {
             .filter(|edge| edge.kind == "justification" || edge.kind == "data_flow")
             .cloned()
             .collect(),
+        admissible_ranges: Vec::new(),
     };
     let simple_snapshot: Value =
         serde_json::from_str(&simple_artifact.render_json().unwrap()).unwrap();
@@ -390,4 +391,100 @@ fn graph_manifest_artifact_exposes_proof_obligations_additively() {
         .find(|node| node["id"] == "plain")
         .expect("plain node");
     assert!(plain_node.get("proof_obligations").is_none());
+}
+
+#[test]
+fn scanner_extracts_admissible_ranges_and_rejects_duplicate_impls() {
+    let root = TempRoot::new("admissible-scan");
+    root.write(
+        "src/units.rs",
+        "pub trait Admissible { const MIN: f64; const MAX: f64; }\n\
+         impl Admissible for Percent { const MIN: f64 = 0.0; const MAX: f64 = 100.0; }\n\
+         impl Admissible for Celsius { const MIN: f64 = -40.0; const MAX: f64 = 120.0; }\n",
+    );
+    let scan = scan_sources(&root.path).expect("scan admissible ranges");
+    assert_eq!(scan.admissible.len(), 2);
+    let percent = scan
+        .admissible
+        .iter()
+        .find(|range| range.unit == "Percent")
+        .expect("percent range");
+    assert_eq!(percent.min, 0.0);
+    assert_eq!(percent.max, 100.0);
+    assert_eq!(percent.file, PathBuf::from("src/units.rs"));
+    assert_eq!(percent.line, 2);
+    let celsius = scan
+        .admissible
+        .iter()
+        .find(|range| range.unit == "Celsius")
+        .expect("celsius range");
+    assert_eq!(celsius.min, -40.0);
+    assert_eq!(celsius.max, 120.0);
+    assert_eq!(celsius.line, 3);
+
+    let duplicate = TempRoot::new("admissible-duplicate");
+    duplicate.write(
+        "src/a.rs",
+        "impl Admissible for Percent { const MIN: f64 = 0.0; const MAX: f64 = 100.0; }\n",
+    );
+    duplicate.write(
+        "src/b.rs",
+        "impl Admissible for Percent { const MIN: f64 = 0.0; const MAX: f64 = 90.0; }\n",
+    );
+    let error = scan_sources(&duplicate.path).expect_err("duplicate impl should fail");
+    let message = error.to_string();
+    assert!(
+        message.contains("duplicate Admissible implementation"),
+        "{message}"
+    );
+    assert!(message.contains("Percent"), "{message}");
+    assert!(message.contains("src/a.rs:1"), "{message}");
+    assert!(message.contains("src/b.rs:1"), "{message}");
+}
+
+#[test]
+fn graph_manifest_artifacts_expose_admissible_ranges_additively() {
+    let root = TempRoot::new("admissible-artifacts");
+    root.write("wiki/setpoint.md", "Setpoint note.\n");
+    root.write(
+        "src/units.rs",
+        "pub trait Admissible { const MIN: f64; const MAX: f64; }\n\
+         impl Admissible for Percent { const MIN: f64 = 0.0; const MAX: f64 = 100.0; }\n\
+         fn f() { let _ = decided!(\"setpoint\", Percent(50.0)); }\n",
+    );
+
+    let scan = scan_sources(&root.path).expect("scan");
+    let wiki = Wiki::load_dir(root.path.join("wiki")).expect("wiki");
+    let graph = Graph::from_wiki_with_call_sites_and_data_flow(
+        &wiki,
+        &scan.call_sites,
+        &scan.data_flow_edges,
+    )
+    .expect("graph");
+    let graph_artifact = GraphArtifact::from_graph(&graph, &scan);
+    let graph_json: Value =
+        serde_json::from_str(&graph_artifact.render_json().expect("render graph")).expect("json");
+    assert_eq!(graph_json["schema"], GRAPH_SCHEMA);
+    assert_eq!(
+        graph_json["admissible_ranges"],
+        json!([{
+            "unit": "Percent",
+            "min": 0.0,
+            "max": 100.0,
+            "code_site": {"file": "src/units.rs", "line": 2, "column": 1}
+        }])
+    );
+
+    let manifest = Manifest::from_scan(&scan);
+    assert_eq!(manifest.schema, MANIFEST_SCHEMA);
+    assert_eq!(manifest.admissible_ranges.len(), 1);
+    assert_eq!(manifest.admissible_ranges[0].unit, "Percent");
+    let manifest_json: Value =
+        serde_json::from_str(&manifest.render_json().expect("render manifest")).expect("json");
+    assert_eq!(
+        manifest_json["admissible_ranges"],
+        graph_json["admissible_ranges"]
+    );
+    assert_eq!(manifest_json["entries"][0]["id"], "setpoint");
+    assert_eq!(manifest_json["entries"][0]["value"], 50.0);
 }

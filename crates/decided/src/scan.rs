@@ -16,7 +16,10 @@ use quote::ToTokens;
 use serde_json::{Number, Value};
 use syn::parse::{Parse, ParseStream};
 use syn::visit::Visit;
-use syn::{Block, Expr, ExprClosure, ExprMacro, Ident, Lit, LitStr, Local, Macro, Pat, Token};
+use syn::{
+    Block, Expr, ExprClosure, ExprMacro, Ident, ImplItem, ItemImpl, Lit, LitStr, Local, Macro, Pat,
+    Token, Type,
+};
 
 use crate::graph::{CallSite, DataFlowEdge, MacroKind};
 
@@ -45,6 +48,21 @@ pub struct ScannedSite {
     pub upstream_ids: Vec<String>,
 }
 
+/// One scanned `impl Admissible for <Unit>` range declaration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AdmissibleRange {
+    /// Unit type name from the impl target.
+    pub unit: String,
+    /// Inclusive lower bound from `const MIN`.
+    pub min: f64,
+    /// Inclusive upper bound from `const MAX`.
+    pub max: f64,
+    /// Source file path relative to the scan root when scanning a directory.
+    pub file: PathBuf,
+    /// 1-based source line of the `impl` block.
+    pub line: usize,
+}
+
 /// Result of scanning one or more Rust source roots.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SourceScan {
@@ -54,6 +72,8 @@ pub struct SourceScan {
     pub call_sites: Vec<CallSite>,
     /// Data-flow edges derived from `derive!` closure parameters.
     pub data_flow_edges: Vec<DataFlowEdge>,
+    /// Admissible unit ranges declared in scanned Rust sources.
+    pub admissible: Vec<AdmissibleRange>,
 }
 
 impl SourceScan {
@@ -118,6 +138,30 @@ pub enum ScanError {
         /// Diagnostic.
         message: String,
     },
+    /// Two `impl Admissible for <Unit>` blocks declare the same unit.
+    DuplicateAdmissibleImplementation {
+        /// Duplicated unit name.
+        unit: String,
+        /// File of the first declaration.
+        first_file: PathBuf,
+        /// 1-based line of the first declaration.
+        first_line: usize,
+        /// File of the second declaration.
+        second_file: PathBuf,
+        /// 1-based line of the second declaration.
+        second_line: usize,
+    },
+    /// An `impl Admissible for <Unit>` block is malformed.
+    InvalidAdmissibleImplementation {
+        /// Source file path.
+        file: PathBuf,
+        /// 1-based line.
+        line: usize,
+        /// Unit name when it could be identified.
+        unit: String,
+        /// Diagnostic.
+        message: String,
+    },
 }
 
 impl fmt::Display for ScanError {
@@ -153,6 +197,28 @@ impl fmt::Display for ScanError {
             } => write!(
                 f,
                 "unsupported {macro_name}! syntax at {}:{line}: {message}",
+                file.display()
+            ),
+            Self::DuplicateAdmissibleImplementation {
+                unit,
+                first_file,
+                first_line,
+                second_file,
+                second_line,
+            } => write!(
+                f,
+                "duplicate Admissible implementation for unit `{unit}` at {}:{first_line} and {}:{second_line}",
+                first_file.display(),
+                second_file.display()
+            ),
+            Self::InvalidAdmissibleImplementation {
+                file,
+                line,
+                unit,
+                message,
+            } => write!(
+                f,
+                "invalid Admissible implementation for unit `{unit}` at {}:{line}: {message}",
                 file.display()
             ),
         }
@@ -206,9 +272,10 @@ where
         if !seen_files.insert(display.clone()) {
             continue;
         }
-        let mut file_sites = scan_file(&path, &display)?;
-        scan.sites.append(&mut file_sites.0);
-        scan.data_flow_edges.append(&mut file_sites.1);
+        let mut file_scan = scan_file(&path, &display)?;
+        scan.sites.append(&mut file_scan.sites);
+        scan.data_flow_edges.append(&mut file_scan.data_flow_edges);
+        scan.admissible.append(&mut file_scan.admissible);
     }
 
     scan.sites.sort_by(|left, right| {
@@ -228,6 +295,22 @@ where
         .collect();
     scan.data_flow_edges.sort();
     scan.data_flow_edges.dedup();
+    scan.admissible.sort_by(|left, right| {
+        (&left.file, left.line, &left.unit).cmp(&(&right.file, right.line, &right.unit))
+    });
+    let mut seen_admissible: BTreeMap<String, (PathBuf, usize)> = BTreeMap::new();
+    for range in &scan.admissible {
+        if let Some((first_file, first_line)) = seen_admissible.get(&range.unit) {
+            return Err(ScanError::DuplicateAdmissibleImplementation {
+                unit: range.unit.clone(),
+                first_file: first_file.clone(),
+                first_line: *first_line,
+                second_file: range.file.clone(),
+                second_line: range.line,
+            });
+        }
+        seen_admissible.insert(range.unit.clone(), (range.file.clone(), range.line));
+    }
     Ok(scan)
 }
 
@@ -292,10 +375,13 @@ fn should_skip_dir(name: &str, relative: &Path) -> bool {
         .any(|pair| pair[0] == "tests" && pair[1] == "fixtures")
 }
 
-fn scan_file(
-    path: &Path,
-    display: &Path,
-) -> Result<(Vec<ScannedSite>, Vec<DataFlowEdge>), ScanError> {
+struct FileScan {
+    sites: Vec<ScannedSite>,
+    data_flow_edges: Vec<DataFlowEdge>,
+    admissible: Vec<AdmissibleRange>,
+}
+
+fn scan_file(path: &Path, display: &Path) -> Result<FileScan, ScanError> {
     let source = fs::read_to_string(path).map_err(|err| ScanError::Io {
         path: path.to_path_buf(),
         message: err.to_string(),
@@ -311,13 +397,18 @@ fn scan_file(
         return Err(error);
     }
     visitor.scopes.clear();
-    Ok((visitor.sites, visitor.data_flow_edges))
+    Ok(FileScan {
+        sites: visitor.sites,
+        data_flow_edges: visitor.data_flow_edges,
+        admissible: visitor.admissible,
+    })
 }
 
 struct ScanVisitor {
     file: PathBuf,
     sites: Vec<ScannedSite>,
     data_flow_edges: Vec<DataFlowEdge>,
+    admissible: Vec<AdmissibleRange>,
     scopes: Vec<BTreeMap<String, String>>,
     error: Option<ScanError>,
 }
@@ -328,6 +419,7 @@ impl ScanVisitor {
             file,
             sites: Vec::new(),
             data_flow_edges: Vec::new(),
+            admissible: Vec::new(),
             scopes: vec![BTreeMap::new()],
             error: None,
         }
@@ -360,6 +452,17 @@ impl ScanVisitor {
 }
 
 impl<'ast> Visit<'ast> for ScanVisitor {
+    fn visit_item_impl(&mut self, item: &'ast ItemImpl) {
+        if self.error.is_none() {
+            match collect_admissible_range(item, &self.file) {
+                Ok(Some(range)) => self.admissible.push(range),
+                Ok(None) => {}
+                Err(error) => self.error = Some(error),
+            }
+        }
+        syn::visit::visit_item_impl(self, item);
+    }
+
     fn visit_block(&mut self, block: &'ast Block) {
         self.push_scope();
         for statement in &block.stmts {
@@ -455,6 +558,119 @@ impl<'ast> Visit<'ast> for ScanVisitor {
                 });
             }
         }
+    }
+}
+
+fn collect_admissible_range(
+    item: &ItemImpl,
+    file: &Path,
+) -> Result<Option<AdmissibleRange>, ScanError> {
+    let Some((None, trait_path, _)) = &item.trait_ else {
+        return Ok(None);
+    };
+    let Some(trait_segment) = trait_path.segments.last() else {
+        return Ok(None);
+    };
+    if trait_segment.ident != "Admissible" {
+        return Ok(None);
+    }
+
+    let line = span_line(item.impl_token.span);
+    let unit = match item.self_ty.as_ref() {
+        Type::Path(type_path) => type_path
+            .path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string()),
+        _ => None,
+    };
+    let Some(unit) = unit else {
+        return Err(ScanError::InvalidAdmissibleImplementation {
+            file: file.to_path_buf(),
+            line,
+            unit: "<unknown>".to_string(),
+            message: "expected a named unit type after `for`".to_string(),
+        });
+    };
+
+    let mut min = None;
+    let mut max = None;
+    for impl_item in &item.items {
+        let ImplItem::Const(item_const) = impl_item else {
+            continue;
+        };
+        let name = item_const.ident.to_string();
+        if name != "MIN" && name != "MAX" {
+            continue;
+        }
+        let value = parse_admissible_const_f64(&item_const.expr).ok_or_else(|| {
+            ScanError::InvalidAdmissibleImplementation {
+                file: file.to_path_buf(),
+                line: span_line(item_const.ident.span()),
+                unit: unit.clone(),
+                message: format!(
+                    "`{name}` must be a numeric literal, found `{}`",
+                    quote::ToTokens::to_token_stream(&item_const.expr)
+                ),
+            }
+        })?;
+        if name == "MIN" {
+            min = Some(value);
+        } else {
+            max = Some(value);
+        }
+    }
+    let Some(min) = min else {
+        return Err(ScanError::InvalidAdmissibleImplementation {
+            file: file.to_path_buf(),
+            line,
+            unit,
+            message: "missing `const MIN: f64`".to_string(),
+        });
+    };
+    let Some(max) = max else {
+        return Err(ScanError::InvalidAdmissibleImplementation {
+            file: file.to_path_buf(),
+            line,
+            unit,
+            message: "missing `const MAX: f64`".to_string(),
+        });
+    };
+    if min > max {
+        return Err(ScanError::InvalidAdmissibleImplementation {
+            file: file.to_path_buf(),
+            line,
+            unit,
+            message: format!("MIN ({min}) must not exceed MAX ({max})"),
+        });
+    }
+    Ok(Some(AdmissibleRange {
+        unit,
+        min,
+        max,
+        file: file.to_path_buf(),
+        line,
+    }))
+}
+
+fn parse_admissible_const_f64(expr: &Expr) -> Option<f64> {
+    match expr {
+        Expr::Lit(literal) => match &literal.lit {
+            Lit::Float(value) => value.base10_parse::<f64>().ok(),
+            Lit::Int(value) => value
+                .base10_parse::<i64>()
+                .map(|integer| integer as f64)
+                .or_else(|_| value.base10_parse::<u64>().map(|integer| integer as f64))
+                .or_else(|_| value.base10_parse::<f64>())
+                .ok(),
+            _ => None,
+        },
+        Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Neg(_)) => {
+            parse_admissible_const_f64(&unary.expr).map(|value| -value)
+        }
+        Expr::Paren(paren) => parse_admissible_const_f64(&paren.expr),
+        Expr::Group(group) => parse_admissible_const_f64(&group.expr),
+        _ => None,
     }
 }
 

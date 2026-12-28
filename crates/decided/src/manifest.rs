@@ -61,6 +61,21 @@ pub struct CodeSite {
     pub column: usize,
 }
 
+/// One admissible numeric range recorded in graph and manifest artifacts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdmissibleRange {
+    /// Unit type name.
+    pub unit: String,
+    /// Inclusive lower bound.
+    pub min: f64,
+    /// Inclusive upper bound.
+    pub max: f64,
+    /// Declaration site of the `impl Admissible` block.
+    pub code_site: CodeSite,
+}
+
+impl Eq for AdmissibleRange {}
+
 /// One value entry in the generated manifest.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ManifestEntry {
@@ -100,6 +115,9 @@ pub struct Manifest {
     pub schema: String,
     /// Value entries sorted deterministically by code site and ID.
     pub entries: Vec<ManifestEntry>,
+    /// Admissible unit ranges scanned from Rust sources; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub admissible_ranges: Vec<AdmissibleRange>,
 }
 
 impl Manifest {
@@ -126,9 +144,11 @@ impl Manifest {
             .collect();
         entries
             .sort_by(|left, right| (&left.code_site, &left.id).cmp(&(&right.code_site, &right.id)));
+        let admissible_ranges = admissible_ranges_from_scan(scan);
         Self {
             schema: MANIFEST_SCHEMA.to_string(),
             entries,
+            admissible_ranges,
         }
     }
 
@@ -246,6 +266,9 @@ pub struct GraphArtifact {
     pub nodes: Vec<GraphNode>,
     /// Directed wiki and data-flow edges sorted deterministically.
     pub edges: Vec<GraphArtifactEdge>,
+    /// Admissible unit ranges scanned from Rust sources; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub admissible_ranges: Vec<AdmissibleRange>,
 }
 
 impl GraphArtifact {
@@ -324,6 +347,7 @@ impl GraphArtifact {
             schema: GRAPH_SCHEMA.to_string(),
             nodes,
             edges,
+            admissible_ranges: admissible_ranges_from_scan(scan),
         }
     }
 
@@ -341,6 +365,31 @@ impl GraphArtifact {
     pub fn load(path: &Path) -> Result<Self, ManifestError> {
         read_json_file(path)
     }
+}
+
+fn admissible_ranges_from_scan(scan: &SourceScan) -> Vec<AdmissibleRange> {
+    let mut ranges: Vec<AdmissibleRange> = scan
+        .admissible
+        .iter()
+        .map(|range| AdmissibleRange {
+            unit: range.unit.clone(),
+            min: range.min,
+            max: range.max,
+            code_site: CodeSite {
+                file: range.file.to_string_lossy().into_owned(),
+                line: range.line,
+                column: 1,
+            },
+        })
+        .collect();
+    ranges.sort_by(|left, right| {
+        (&left.unit, &left.code_site.file, left.code_site.line).cmp(&(
+            &right.unit,
+            &right.code_site.file,
+            right.code_site.line,
+        ))
+    });
+    ranges
 }
 
 /// Errors from manifest/graph generation, rendering, or persistence.

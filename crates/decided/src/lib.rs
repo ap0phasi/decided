@@ -7,8 +7,10 @@
 //! acceptance locks, status computation, ledger output, manifest generation,
 //! and Beads runner.
 
+pub mod admissible;
 pub mod value;
 
+pub use admissible::Admissible;
 pub use decided_macros::{decided, derive, open};
 pub use value::{Decided, Open};
 

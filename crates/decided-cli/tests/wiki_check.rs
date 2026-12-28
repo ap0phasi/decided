@@ -337,3 +337,68 @@ fn check_validates_graph_and_accept_rejects_unknown_note() {
     let conflicting = fixture.check(&["--draft", "--release"]);
     assert_eq!(conflicting.status.code(), Some(2));
 }
+
+#[test]
+fn check_validates_admissible_ranges_and_open_assumptions() {
+    let fixture = Fixture::new("admissible");
+    fixture.write_note("setpoint", "Setpoint decision.\n");
+    fixture.write_note("assumption", "Assumed duty.\n");
+    fs::create_dir_all(fixture.base.join("src")).unwrap();
+
+    let write_units = |setpoint: &str, assumption: &str| {
+        let source = format!(
+            r#"pub trait Admissible {{
+    const MIN: f64;
+    const MAX: f64;
+}}
+pub struct Percent(pub f64);
+impl Admissible for Percent {{
+    const MIN: f64 = 0.0;
+    const MAX: f64 = 100.0;
+}}
+fn check_values() {{
+    let _setpoint = decided!("setpoint", {setpoint});
+    let _assumption = open!("assumption", assume: {assumption});
+}}
+"#
+        );
+        fs::write(fixture.base.join("src/units.rs"), source).unwrap();
+    };
+
+    write_units("Percent(75.0)", "Percent(90.0)");
+    let ok = fixture.check(&["--json"]);
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    // Inclusive bounds are admissible.
+    write_units("Percent(0.0)", "Percent(100.0)");
+    let bounds = fixture.check(&["--json"]);
+    assert_eq!(
+        bounds.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&bounds.stderr)
+    );
+
+    write_units("Percent(150.0)", "Percent(90.0)");
+    let decided_out = fixture.check(&["--json"]);
+    assert_eq!(decided_out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&decided_out.stderr);
+    assert!(stderr.contains("setpoint"), "{stderr}");
+    assert!(stderr.contains("Percent"), "{stderr}");
+    assert!(stderr.contains("150"), "{stderr}");
+    assert!(stderr.contains("[0, 100]"), "{stderr}");
+
+    write_units("Percent(75.0)", "Percent(120.0)");
+    let open_out = fixture.check(&["--json"]);
+    assert_eq!(open_out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&open_out.stderr);
+    assert!(stderr.contains("assumption"), "{stderr}");
+    assert!(stderr.contains("Percent"), "{stderr}");
+    assert!(stderr.contains("120"), "{stderr}");
+    assert!(stderr.contains("[0, 100]"), "{stderr}");
+}

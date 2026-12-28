@@ -416,3 +416,63 @@ fn graph_manifest_cli_emits_additive_proof_obligations() {
         }])
     );
 }
+
+#[test]
+fn graph_manifest_cli_emits_admissible_ranges() {
+    let fixture = Fixture::new("admissible-ranges");
+    fixture.standard_wiki();
+    fs::create_dir_all(fixture.base.join("src")).unwrap();
+    fs::write(
+        fixture.base.join("src/units.rs"),
+        "pub trait Admissible { const MIN: f64; const MAX: f64; }\n\
+         impl Admissible for Percent { const MIN: f64 = 0.0; const MAX: f64 = 100.0; }\n",
+    )
+    .unwrap();
+    let base = fixture.base.to_str().unwrap();
+    let wiki = fixture.wiki.to_str().unwrap();
+    let graph_path = fixture.base.join("ranges-graph.json");
+    let graph = fixture.command(&[
+        "graph",
+        "--wiki-dir",
+        wiki,
+        "--scan",
+        base,
+        "--output",
+        graph_path.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        graph.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&graph.stderr)
+    );
+    let graph_json: Value =
+        serde_json::from_str(&fs::read_to_string(&graph_path).unwrap()).unwrap();
+    let expected = serde_json::json!([{
+        "unit": "Percent",
+        "min": 0.0,
+        "max": 100.0,
+        "code_site": {"file": "src/units.rs", "line": 2, "column": 1}
+    }]);
+    assert_eq!(graph_json["admissible_ranges"], expected);
+
+    let manifest_path = fixture.base.join("ranges-manifest.json");
+    let manifest = fixture.command(&[
+        "manifest",
+        "--wiki-dir",
+        wiki,
+        "--scan",
+        base,
+        "--output",
+        manifest_path.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        manifest.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&manifest.stderr)
+    );
+    let manifest_json: Value =
+        serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    assert_eq!(manifest_json["admissible_ranges"], expected);
+}
