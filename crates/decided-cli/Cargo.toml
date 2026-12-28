@@ -11,3 +11,8 @@ path = "src/lib.rs"
 [[bin]]
 name = "wiki"
 path = "src/main.rs"
+
+[dependencies]
+decided = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
