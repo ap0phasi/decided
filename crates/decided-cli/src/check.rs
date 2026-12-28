@@ -14,7 +14,9 @@ use decided::db::{
     CheckFailure, CheckOutcome, DbError, DuckDbExecutor, QueryParams, ReadyOutcome, SandboxConfig,
     SqlValue,
 };
-use decided::graph::{validate_call_sites_with_decisions, CallSite, Graph, GraphErrors};
+use decided::graph::{
+    validate_call_sites_with_decisions_and_data_flow, CallSite, Graph, GraphErrors,
+};
 use decided::ledger::{
     compute_data_snapshot, current_utc_timestamp, new_run_id, Ledger, LedgerError, LedgerRow,
 };
@@ -22,6 +24,8 @@ use decided::lock::{
     default_lock_path, AcceptanceLock, AcceptanceMetadata, LockFile, LockFileError,
     DEFAULT_LOCK_FILE_NAME,
 };
+use decided::manifest::{Manifest, ManifestError};
+use decided::scan::{scan_roots, ScanError, SourceScan};
 use decided::status::{
     enforce_build_mode, BuildMode, DecisionStatusInput, Status, StatusError, StatusGraph,
 };
@@ -55,6 +59,10 @@ pub struct CheckOptions {
     pub decision_ids: Option<BTreeSet<String>>,
     /// Optional code call sites supplied by source scanning.
     pub call_sites: Vec<CallSite>,
+    /// Rust source roots scanned on every check run (defaults to `root`).
+    pub source_roots: Vec<PathBuf>,
+    /// Whether to run the fresh Rust source scan (default true).
+    pub scan_sources: bool,
     /// Optional override for the current git commit.
     pub git_commit: Option<String>,
     /// Optional override for the data snapshot identifier.
@@ -82,6 +90,8 @@ impl Default for CheckOptions {
             provisional_ids: None,
             decision_ids: None,
             call_sites: Vec::new(),
+            source_roots: Vec::new(),
+            scan_sources: true,
             git_commit: None,
             data_snapshot: None,
             as_of: None,
@@ -254,6 +264,10 @@ pub enum CheckError {
     UnknownNote(String),
     /// JSON rendering error.
     Json(serde_json::Error),
+    /// Rust source scan error.
+    Scan(ScanError),
+    /// Manifest value conversion error.
+    Manifest(ManifestError),
 }
 
 impl fmt::Display for CheckError {
@@ -267,6 +281,8 @@ impl fmt::Display for CheckError {
             Self::Status(error) => write!(f, "{error}"),
             Self::UnknownNote(id) => write!(f, "unknown wiki note `{id}`"),
             Self::Json(error) => write!(f, "JSON error: {error}"),
+            Self::Scan(error) => write!(f, "{error}"),
+            Self::Manifest(error) => write!(f, "{error}"),
         }
     }
 }
@@ -315,19 +331,82 @@ impl From<serde_json::Error> for CheckError {
     }
 }
 
+impl From<ScanError> for CheckError {
+    fn from(value: ScanError) -> Self {
+        Self::Scan(value)
+    }
+}
+
+impl From<ManifestError> for CheckError {
+    fn from(value: ManifestError) -> Self {
+        Self::Manifest(value)
+    }
+}
+
+fn run_source_scan(
+    source_roots: &[PathBuf],
+    fallback_root: &Path,
+    enabled: bool,
+) -> Result<SourceScan, CheckError> {
+    if !enabled {
+        return Ok(SourceScan::default());
+    }
+    let roots: Vec<PathBuf> = if source_roots.is_empty() {
+        vec![fallback_root.to_path_buf()]
+    } else {
+        source_roots.to_vec()
+    };
+    Ok(scan_roots(roots)?)
+}
+
+fn merge_manifest_values(
+    manifest: &Manifest,
+    base: &QueryParams,
+) -> Result<QueryParams, CheckError> {
+    let mut params = manifest.to_query_params()?;
+    for (id, value) in base.iter() {
+        params.insert_value(id.to_string(), value.clone());
+    }
+    if let Some(as_of) = base.as_of() {
+        params.set_as_of(as_of);
+    }
+    Ok(params)
+}
+
+fn build_graph_with_scan(
+    wiki: &Wiki,
+    scan: &SourceScan,
+    extra_call_sites: &[CallSite],
+    decision_ids: &Option<BTreeSet<String>>,
+) -> Result<Graph, GraphErrors> {
+    let mut sites: Vec<CallSite> = scan.call_sites.clone();
+    let mut seen: BTreeSet<CallSite> = sites.iter().cloned().collect();
+    for site in extra_call_sites {
+        if seen.insert(site.clone()) {
+            sites.push(site.clone());
+        }
+    }
+    sites.sort();
+    match decision_ids {
+        Some(ids) => validate_call_sites_with_decisions_and_data_flow(
+            wiki,
+            &sites,
+            &scan.data_flow_edges,
+            ids.iter().map(String::as_str),
+        ),
+        None => Graph::from_wiki_with_call_sites_and_data_flow(wiki, &sites, &scan.data_flow_edges),
+    }
+}
+
 /// Run `wiki check` with explicit options.
 pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> {
     let wiki = Wiki::load_dir(&options.wiki_dir)?;
-    let graph = match &options.decision_ids {
-        Some(ids) => validate_call_sites_with_decisions(
-            &wiki,
-            &options.call_sites,
-            ids.iter().map(String::as_str),
-        )?,
-        None => Graph::from_wiki_with_call_sites(&wiki, &options.call_sites)?,
-    };
+    let scan = run_source_scan(&options.source_roots, &options.root, options.scan_sources)?;
+    let graph = build_graph_with_scan(&wiki, &scan, &options.call_sites, &options.decision_ids)?;
+    let manifest = Manifest::from_scan(&scan);
+    let merged_values = merge_manifest_values(&manifest, &options.values)?;
 
-    let current_locks = compute_current_locks(&wiki, &graph, &options.values);
+    let current_locks = compute_current_locks(&wiki, &graph, &merged_values);
     let lock_file = LockFile::load_or_default(&options.lock_file)?;
 
     let run_timestamp = options
@@ -339,7 +418,7 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
         .clone()
         .or_else(|| options.values.as_of().map(str::to_owned))
         .unwrap_or_else(|| run_timestamp.clone());
-    let mut query_params = options.values.clone();
+    let mut query_params = merged_values;
     query_params.set_as_of(as_of);
     let run_id = options
         .run_id
@@ -362,12 +441,16 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
 
     let provisional_ids: BTreeSet<String> = match &options.provisional_ids {
         Some(ids) => ids.clone(),
-        None => wiki
-            .notes
-            .values()
-            .filter(|note| note.ready_blocks().next().is_some())
-            .map(|note| note.id.clone())
-            .collect(),
+        None => {
+            let mut ids = scan.open_note_ids();
+            ids.extend(
+                wiki.notes
+                    .values()
+                    .filter(|note| note.ready_blocks().next().is_some())
+                    .map(|note| note.id.clone()),
+            );
+            ids
+        }
     };
 
     let mut queries_by_note: BTreeMap<String, Vec<QueryReport>> = BTreeMap::new();
@@ -417,11 +500,17 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
 
     let mut status_graph = StatusGraph::new();
     for note_id in wiki.notes.keys() {
-        let dependencies: Vec<String> = graph
+        let mut dependencies: Vec<String> = graph
             .justification_dependencies(note_id)
             .into_iter()
             .map(str::to_owned)
             .collect();
+        for dependency in graph.data_flow_dependencies(note_id) {
+            let dependency = dependency.to_owned();
+            if !dependencies.contains(&dependency) {
+                dependencies.push(dependency);
+            }
+        }
         let accepted = lock_file.record(note_id).map(|record| record.lock.clone());
         let input = DecisionStatusInput::new(current_locks[note_id].clone(), accepted)
             .with_provisional(provisional_ids.contains(note_id))
@@ -494,6 +583,10 @@ pub struct AcceptOptions {
     pub root: PathBuf,
     /// Code/manifest values available to lock hashing.
     pub values: QueryParams,
+    /// Rust source roots scanned on every accept run (defaults to `root`).
+    pub source_roots: Vec<PathBuf>,
+    /// Whether to run the fresh Rust source scan (default true).
+    pub scan_sources: bool,
     /// Whether to render JSON.
     pub json: bool,
 }
@@ -540,8 +633,11 @@ pub fn execute_accept(options: &AcceptOptions) -> Result<AcceptReport, CheckErro
     if !wiki.contains(&note_id) {
         return Err(CheckError::UnknownNote(note_id));
     }
-    let graph = Graph::from_wiki_with_call_sites(&wiki, &[])?;
-    let current_locks = compute_current_locks(&wiki, &graph, &options.values);
+    let scan = run_source_scan(&options.source_roots, &options.root, options.scan_sources)?;
+    let graph = build_graph_with_scan(&wiki, &scan, &[], &None)?;
+    let manifest = Manifest::from_scan(&scan);
+    let values = merge_manifest_values(&manifest, &options.values)?;
+    let current_locks = compute_current_locks(&wiki, &graph, &values);
     let lock = current_locks
         .get(&note_id)
         .cloned()

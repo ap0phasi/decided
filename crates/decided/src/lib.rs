@@ -19,5 +19,6 @@ pub mod graph;
 pub mod ledger;
 pub mod lock;
 pub mod manifest;
+pub mod scan;
 pub mod status;
 pub mod wiki;

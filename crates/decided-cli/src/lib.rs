@@ -1,17 +1,23 @@
 //! Operator-facing `wiki` CLI.
 //!
-//! Implements `wiki check` and `wiki accept` on top of the core parser, graph,
-//! DuckDB sandbox, acceptance lock, status, and append-only ledger modules.
-//! `wiki graph`, `wiki manifest`, and `wiki beads sync` are wired as delegated
-//! entry points for the graph/manifest and Beads-runner workstreams.
+//! Implements `wiki check`, `wiki accept`, `wiki graph`, and `wiki manifest`
+//! on top of the core parser, graph, DuckDB sandbox, acceptance lock, status,
+//! append-only ledger, source scanner, and manifest modules. `wiki beads sync`
+//! remains a delegated entry point for the Beads-runner workstream.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use decided::db::QueryParams;
+use decided::manifest::{default_artifact_root, default_graph_path, default_manifest_path};
 use decided::status::BuildMode;
 
+pub mod artifacts;
 pub mod check;
+
+pub use artifacts::{
+    execute_graph, execute_manifest, ArtifactError, ArtifactOptions, GraphReport, ManifestReport,
+};
 
 pub use check::{
     compute_current_locks, derive_lock_file, detect_git_commit, execute_accept, execute_check,
@@ -31,17 +37,22 @@ wiki - Decided wiki checks and generated artifacts
 
 Usage:
   wiki check [--json] [--draft|--release] [--wiki-dir <dir>] [--sources <path>] [--ledger <path>]
-  wiki graph [--output <path>]
-  wiki manifest [--output <path>]
+  wiki graph [--output <path>] [--artifact-root <dir>] [--wiki-dir <dir>] [--scan <path>]... [--require-decided <id>]...
+  wiki manifest [--output <path>] [--artifact-root <dir>] [--wiki-dir <dir>] [--scan <path>]... [--require-decided <id>]...
   wiki accept <id> [--json] [--wiki-dir <dir>] [--sources <path>] [--ledger <path>]
   wiki beads sync [--dry-run]
   wiki --help
 
 Exit codes:
   0  success
-  1  check failure, release-rejected provisional decision, or validation error
+  1  check failure, release-rejected provisional decision, or validation/output error
   2  usage error
   3  delegated command not implemented in this workstream
+
+`wiki graph` and `wiki manifest` perform a fresh `syn` source scan on every
+run. Outputs default under the artifact root (default
+`plans/decided-mvp/build/`, override with `DECIDED_ARTIFACT_ROOT` or
+`--artifact-root`) as `graph.json` and `manifest.json`.
 
 `wiki check` defaults to draft mode and stores the acceptance lock file beside
 the ledger database as `acceptance-locks.json`. The CLI also accepts an
@@ -175,6 +186,7 @@ fn run_check(args: &[String]) -> ExitCode {
 
 fn run_accept(args: &[String]) -> ExitCode {
     let mut wiki_dir = PathBuf::from("wiki");
+    let mut sources = PathBuf::from("sources.sql");
     let mut ledger = decided::ledger::default_ledger_path();
     let mut ledger_explicit = false;
     let mut json = false;
@@ -188,7 +200,7 @@ fn run_accept(args: &[String]) -> ExitCode {
                 Err(code) => return code,
             },
             "--sources" => match require_value(args, &mut index, "--sources") {
-                Ok(_) => {}
+                Ok(value) => sources = PathBuf::from(value),
                 Err(code) => return code,
             },
             "--ledger" => match require_value(args, &mut index, "--ledger") {
@@ -222,12 +234,19 @@ fn run_accept(args: &[String]) -> ExitCode {
     } else {
         decided::lock::default_lock_path()
     };
+    let root = sources
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let options = AcceptOptions {
         note_id,
         wiki_dir,
         lock_file,
-        root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        root,
         values: QueryParams::new(),
+        source_roots: Vec::new(),
+        scan_sources: true,
         json,
     };
     match execute_accept(&options) {
@@ -255,49 +274,115 @@ fn run_accept(args: &[String]) -> ExitCode {
     }
 }
 
-fn run_graph(args: &[String]) -> ExitCode {
-    if parse_output_only(args, "graph").is_err() {
-        return ExitCode::from(EXIT_USAGE);
-    }
-    eprintln!(
-        "wiki graph: graph artifact generation is delegated to the graph/manifest workstream"
-    );
-    ExitCode::from(EXIT_NOT_IMPLEMENTED)
+struct ArtifactCliOptions {
+    wiki_dir: PathBuf,
+    scan_roots: Vec<PathBuf>,
+    output: Option<PathBuf>,
+    artifact_root: PathBuf,
+    required_decisions: Vec<String>,
 }
 
-fn run_manifest(args: &[String]) -> ExitCode {
-    if parse_output_only(args, "manifest").is_err() {
-        return ExitCode::from(EXIT_USAGE);
-    }
-    eprintln!("wiki manifest: manifest generation is delegated to the graph/manifest workstream");
-    ExitCode::from(EXIT_NOT_IMPLEMENTED)
+enum ArtifactParse {
+    Options(ArtifactCliOptions),
+    Help,
 }
 
-fn parse_output_only(args: &[String], command: &str) -> Result<Option<PathBuf>, ()> {
-    let mut output: Option<PathBuf> = None;
+fn parse_artifact_args(args: &[String], command: &str) -> Result<ArtifactParse, ExitCode> {
+    let mut wiki_dir = PathBuf::from("wiki");
+    let mut scan_roots = Vec::new();
+    let mut output = None;
+    let mut artifact_root = default_artifact_root();
+    let mut required_decisions = Vec::new();
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
             "--output" => {
-                index += 1;
-                let Some(value) = args.get(index) else {
-                    usage_error("missing value for `--output`");
-                    return Err(());
-                };
-                output = Some(PathBuf::from(value));
+                output = Some(PathBuf::from(require_value(args, &mut index, "--output")?));
+            }
+            "--artifact-root" => {
+                artifact_root = PathBuf::from(require_value(args, &mut index, "--artifact-root")?);
+            }
+            "--wiki-dir" => {
+                wiki_dir = PathBuf::from(require_value(args, &mut index, "--wiki-dir")?);
+            }
+            "--scan" => {
+                scan_roots.push(PathBuf::from(require_value(args, &mut index, "--scan")?));
+            }
+            "--require-decided" => {
+                required_decisions.push(require_value(args, &mut index, "--require-decided")?);
             }
             "-h" | "--help" => {
                 print!("{USAGE}");
-                return Err(());
+                return Ok(ArtifactParse::Help);
             }
-            other => {
-                usage_error(format!("unknown {command} option `{other}`"));
-                return Err(());
-            }
+            other => return Err(usage_error(format!("unknown {command} option `{other}`"))),
         }
         index += 1;
     }
-    Ok(output)
+    if scan_roots.is_empty() {
+        scan_roots.push(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    }
+    Ok(ArtifactParse::Options(ArtifactCliOptions {
+        wiki_dir,
+        scan_roots,
+        output,
+        artifact_root,
+        required_decisions,
+    }))
+}
+
+fn run_graph(args: &[String]) -> ExitCode {
+    let parsed = match parse_artifact_args(args, "graph") {
+        Ok(ArtifactParse::Options(options)) => options,
+        Ok(ArtifactParse::Help) => return ExitCode::SUCCESS,
+        Err(code) => return code,
+    };
+    let output = parsed
+        .output
+        .unwrap_or_else(|| default_graph_path(&parsed.artifact_root));
+    let options = ArtifactOptions {
+        wiki_dir: parsed.wiki_dir,
+        scan_roots: parsed.scan_roots,
+        output,
+        required_decisions: parsed.required_decisions,
+    };
+    match execute_graph(&options) {
+        Ok(report) => {
+            print!("{}", report.render_human());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("wiki graph: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_manifest(args: &[String]) -> ExitCode {
+    let parsed = match parse_artifact_args(args, "manifest") {
+        Ok(ArtifactParse::Options(options)) => options,
+        Ok(ArtifactParse::Help) => return ExitCode::SUCCESS,
+        Err(code) => return code,
+    };
+    let output = parsed
+        .output
+        .unwrap_or_else(|| default_manifest_path(&parsed.artifact_root));
+    let options = ArtifactOptions {
+        wiki_dir: parsed.wiki_dir,
+        scan_roots: parsed.scan_roots,
+        output,
+        required_decisions: parsed.required_decisions,
+    };
+    match execute_manifest(&options) {
+        Ok(report) => {
+            print!("{}", report.render_human());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("wiki manifest: {error}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn run_beads(args: &[String]) -> ExitCode {
@@ -358,18 +443,18 @@ mod tests {
     }
 
     #[test]
-    fn delegated_entry_points_are_recognized() {
+    fn graph_manifest_usage_and_beads_delegated() {
         assert_eq!(
-            run([
-                "graph".to_string(),
-                "--output".to_string(),
-                "g.json".to_string()
-            ]),
-            ExitCode::from(EXIT_NOT_IMPLEMENTED)
+            run(["graph".to_string(), "--bogus".to_string()]),
+            ExitCode::from(EXIT_USAGE)
         );
         assert_eq!(
-            run(["manifest".to_string()]),
-            ExitCode::from(EXIT_NOT_IMPLEMENTED)
+            run(["manifest".to_string(), "--output".to_string()]),
+            ExitCode::from(EXIT_USAGE)
+        );
+        assert_eq!(
+            run(["manifest".to_string(), "--help".to_string()]),
+            ExitCode::SUCCESS
         );
         assert_eq!(
             run([

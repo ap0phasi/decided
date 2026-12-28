@@ -298,6 +298,11 @@ impl QueryParams {
         self.values.get(id)
     }
 
+    /// Iterate over named code/manifest values in deterministic ID order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &SqlValue)> {
+        self.values.iter().map(|(id, value)| (id.as_str(), value))
+    }
+
     /// Resolve a `$name` placeholder to a safe SQL literal.
     fn literal_for(&self, name: &str) -> Result<String, DbError> {
         if name == "as_of" {

@@ -1,0 +1,289 @@
+//! End-to-end CLI tests for `wiki graph`, `wiki manifest`, and manifest-backed
+//! `wiki check` value substitution.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use decided_cli::CheckReport;
+use serde_json::Value;
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+struct Fixture {
+    base: PathBuf,
+    wiki: PathBuf,
+    sources: PathBuf,
+    ledger: PathBuf,
+}
+
+impl Fixture {
+    fn new(label: &str) -> Self {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!(
+            "decided-cli-graph-manifest-{label}-{}-{nanos}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("wiki")).unwrap();
+        fs::create_dir_all(base.join("src")).unwrap();
+        let sources = base.join("sources.sql");
+        fs::write(&sources, "CREATE VIEW t AS SELECT 1 AS x;\n").unwrap();
+        let wiki = base.join("wiki");
+        let ledger = base.join("artifacts/ledger.duckdb");
+        Self {
+            base,
+            wiki,
+            sources,
+            ledger,
+        }
+    }
+
+    fn write(&self, relative: &str, contents: &str) {
+        let path = self.base.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, contents).unwrap();
+    }
+
+    fn standard_wiki(&self) {
+        self.write("wiki/peak_flow.md", "Peak flow chosen.\n");
+        self.write("wiki/tank_layout.md", "Tank layout fact.\n");
+        self.write(
+            "wiki/baffle_factor.md",
+            "Baffle chosen. Rests on ![[tank_layout]].\n",
+        );
+        self.write("wiki/tank_volume.md", "Derived tank volume.\n");
+        self.write("wiki/plain.md", "Plain fact with no code site.\n");
+        self.write(
+            "src/main.rs",
+            "fn main() {\n\
+             \x20   let flow = decided!(\"peak_flow\", LitresPerSec(150.0));\n\
+             \x20   let baffle = decided!(\"baffle_factor\", 0.5);\n\
+             \x20   let tank = derive!(\"tank_volume\", |flow, baffle|\n\
+             \x20       contact_volume(flow, baffle));\n\
+             }\n",
+        );
+    }
+
+    fn command(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_wiki"))
+            .args(args)
+            .output()
+            .expect("run wiki binary")
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.base);
+    }
+}
+
+fn parse_json_report<T: for<'de> serde::Deserialize<'de>>(output: &Output) -> T {
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "invalid JSON report: {error}\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+#[test]
+fn graph_and_manifest_cli_write_default_and_explicit_outputs() {
+    let fixture = Fixture::new("artifacts");
+    fixture.standard_wiki();
+    let base = fixture.base.to_str().unwrap();
+    let wiki = fixture.wiki.to_str().unwrap();
+
+    let artifact_root = fixture.base.join("custom-artifacts");
+    let graph = fixture.command(&[
+        "graph",
+        "--wiki-dir",
+        wiki,
+        "--scan",
+        base,
+        "--artifact-root",
+        artifact_root.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        graph.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&graph.stderr)
+    );
+    assert!(String::from_utf8_lossy(&graph.stdout).contains("wiki graph: wrote"));
+    let graph_path = artifact_root.join("graph.json");
+    let graph_json: Value =
+        serde_json::from_str(&fs::read_to_string(&graph_path).unwrap()).unwrap();
+    assert_eq!(graph_json["schema"], "decided.graph.v1");
+    assert_eq!(graph_json["nodes"].as_array().unwrap().len(), 5);
+    let edges = graph_json["edges"].as_array().unwrap();
+    assert!(edges.iter().any(|edge| {
+        edge["from"] == "baffle_factor"
+            && edge["to"] == "tank_layout"
+            && edge["kind"] == "justification"
+    }));
+    for from in ["peak_flow", "baffle_factor"] {
+        assert!(edges.iter().any(|edge| {
+            edge["from"] == from
+                && edge["to"] == "tank_volume"
+                && edge["kind"] == "data_flow"
+                && edge["origin"] == "code"
+        }));
+    }
+
+    let manifest_output = fixture.base.join("explicit/manifest.json");
+    let manifest = fixture.command(&[
+        "manifest",
+        "--wiki-dir",
+        wiki,
+        "--scan",
+        base,
+        "--output",
+        manifest_output.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        manifest.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&manifest.stderr)
+    );
+    let manifest_json: Value =
+        serde_json::from_str(&fs::read_to_string(&manifest_output).unwrap()).unwrap();
+    assert_eq!(manifest_json["schema"], "decided.manifest.v1");
+    let entries = manifest_json["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    let peak = entries
+        .iter()
+        .find(|entry| entry["id"] == "peak_flow")
+        .expect("peak entry");
+    assert_eq!(peak["value"], 150.0);
+    assert_eq!(peak["unit"], "LitresPerSec");
+    assert_eq!(peak["code_site"]["file"], "src/main.rs");
+    assert_eq!(peak["code_site"]["line"], 2);
+    let derived = entries
+        .iter()
+        .find(|entry| entry["id"] == "tank_volume")
+        .expect("tank entry");
+    assert_eq!(derived["kind"], "derive");
+    assert_eq!(
+        derived["upstream"],
+        serde_json::json!(["peak_flow", "baffle_factor"])
+    );
+}
+
+#[test]
+fn graph_manifest_validate_required_decided_sites() {
+    let fixture = Fixture::new("required");
+    fixture.standard_wiki();
+    let output = fixture.command(&[
+        "graph",
+        "--wiki-dir",
+        fixture.wiki.to_str().unwrap(),
+        "--scan",
+        fixture.base.to_str().unwrap(),
+        "--output",
+        fixture.base.join("graph.json").to_str().unwrap(),
+        "--require-decided",
+        "plain",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("decision note `plain` must have exactly one decided! site"));
+
+    let invalid = fixture.command(&[
+        "manifest",
+        "--wiki-dir",
+        fixture.wiki.to_str().unwrap(),
+        "--scan",
+        fixture.base.to_str().unwrap(),
+        "--output",
+        fixture.base.join("manifest.json").to_str().unwrap(),
+        "--require-decided",
+        "missing_note",
+    ]);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("does not exist in the wiki"));
+}
+
+#[test]
+fn check_uses_manifest_values_for_sql_parameters_and_locks() {
+    let fixture = Fixture::new("manifest-values");
+    fixture.write(
+        "wiki/peak_flow.md",
+        "Peak flow chosen.\n\n```sql check=below-limit\nSELECT * FROM t WHERE $peak_flow < 100\n```\n",
+    );
+    fixture.write(
+        "src/main.rs",
+        "fn main() { let flow = decided!(\"peak_flow\", LitresPerSec(150.0)); }\n",
+    );
+
+    let check = fixture.command(&[
+        "check",
+        "--json",
+        "--draft",
+        "--wiki-dir",
+        fixture.wiki.to_str().unwrap(),
+        "--sources",
+        fixture.sources.to_str().unwrap(),
+        "--ledger",
+        fixture.ledger.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        check.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let report: CheckReport = parse_json_report(&check);
+    assert_eq!(report.check_failures, 0);
+    assert_eq!(report.notes[0].queries[0].status, "PASS");
+
+    let accept = fixture.command(&[
+        "accept",
+        "peak_flow",
+        "--json",
+        "--wiki-dir",
+        fixture.wiki.to_str().unwrap(),
+        "--sources",
+        fixture.sources.to_str().unwrap(),
+        "--ledger",
+        fixture.ledger.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        accept.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&accept.stderr)
+    );
+
+    // Changing the manifest value changes the status lock.
+    fixture.write(
+        "src/main.rs",
+        "fn main() { let flow = decided!(\"peak_flow\", LitresPerSec(50.0)); }\n",
+    );
+    let rerun = fixture.command(&[
+        "check",
+        "--json",
+        "--draft",
+        "--wiki-dir",
+        fixture.wiki.to_str().unwrap(),
+        "--sources",
+        fixture.sources.to_str().unwrap(),
+        "--ledger",
+        fixture.ledger.to_str().unwrap(),
+    ]);
+    assert_eq!(rerun.status.code(), Some(1));
+    let rerun_report: CheckReport = parse_json_report(&rerun);
+    assert_eq!(rerun_report.check_failures, 1);
+    assert_eq!(rerun_report.notes[0].queries[0].status, "FAIL");
+}

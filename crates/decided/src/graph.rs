@@ -142,6 +142,19 @@ impl CallSite {
     }
 }
 
+/// A data-flow edge captured from a `derive!` call site.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DataFlowEdge {
+    /// Upstream note ID (the value the derived value is computed from).
+    pub from: String,
+    /// Downstream derived note ID.
+    pub to: String,
+    /// Source file containing the `derive!` call.
+    pub file: PathBuf,
+    /// 1-based source line.
+    pub line: usize,
+}
+
 /// A validated decision graph with reusable linked structure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Graph {
@@ -151,6 +164,8 @@ pub struct Graph {
     pub edges: Vec<GraphEdge>,
     /// Recorded code call sites.
     pub call_sites: Vec<CallSite>,
+    /// Data-flow edges captured from `derive!` call sites.
+    pub data_flow_edges: Vec<DataFlowEdge>,
 }
 
 impl Graph {
@@ -172,7 +187,17 @@ impl Graph {
         wiki: &Wiki,
         call_sites: &[CallSite],
     ) -> Result<Self, GraphErrors> {
-        let (graph, errors) = build_graph(wiki, call_sites);
+        Self::from_wiki_with_call_sites_and_data_flow(wiki, call_sites, &[])
+    }
+
+    /// Build and validate a graph from wiki notes, recorded macro call sites,
+    /// and data-flow edges captured from `derive!` calls.
+    pub fn from_wiki_with_call_sites_and_data_flow(
+        wiki: &Wiki,
+        call_sites: &[CallSite],
+        data_flow_edges: &[DataFlowEdge],
+    ) -> Result<Self, GraphErrors> {
+        let (graph, errors) = build_graph(wiki, call_sites, data_flow_edges);
         if errors.is_empty() {
             Ok(graph)
         } else {
@@ -234,13 +259,26 @@ impl Graph {
             .collect()
     }
 
+    /// All data-flow dependencies of `note_id` captured from `derive!` calls.
+    pub fn data_flow_dependencies(&self, note_id: &str) -> Vec<&str> {
+        self.data_flow_edges
+            .iter()
+            .filter(|edge| edge.to == note_id)
+            .map(|edge| edge.from.as_str())
+            .collect()
+    }
+
     /// All edges whose target is `note_id`.
     pub fn dependents<'a>(&'a self, note_id: &'a str) -> impl Iterator<Item = &'a GraphEdge> + 'a {
         self.edges.iter().filter(move |edge| edge.to == note_id)
     }
 }
 
-fn build_graph(wiki: &Wiki, call_sites: &[CallSite]) -> (Graph, Vec<GraphError>) {
+fn build_graph(
+    wiki: &Wiki,
+    call_sites: &[CallSite],
+    data_flow_edges: &[DataFlowEdge],
+) -> (Graph, Vec<GraphError>) {
     let mut errors: Vec<GraphError> = Vec::new();
     let mut edges: Vec<GraphEdge> = Vec::new();
 
@@ -345,11 +383,24 @@ fn build_graph(wiki: &Wiki, call_sites: &[CallSite]) -> (Graph, Vec<GraphError>)
         }
     }
 
+    for edge in data_flow_edges {
+        for note_id in [&edge.from, &edge.to] {
+            if !wiki.notes.contains_key(note_id) {
+                errors.push(GraphError::DataFlowUnknownNote {
+                    note_id: note_id.clone(),
+                    file: edge.file.clone(),
+                    line: edge.line,
+                });
+            }
+        }
+    }
+
     (
         Graph {
             notes: wiki.notes.clone(),
             edges,
             call_sites: call_sites.to_vec(),
+            data_flow_edges: data_flow_edges.to_vec(),
         },
         errors,
     )
@@ -379,7 +430,22 @@ where
     I: IntoIterator,
     I::Item: AsRef<str>,
 {
-    let (graph, mut errors) = build_graph(wiki, call_sites);
+    validate_call_sites_with_decisions_and_data_flow(wiki, call_sites, &[], decision_note_ids)
+}
+
+/// Build a validated graph with call sites, data-flow edges, and exactly one
+/// `decided!` site for each explicitly listed decision note.
+pub fn validate_call_sites_with_decisions_and_data_flow<I>(
+    wiki: &Wiki,
+    call_sites: &[CallSite],
+    data_flow_edges: &[DataFlowEdge],
+    decision_note_ids: I,
+) -> Result<Graph, GraphErrors>
+where
+    I: IntoIterator,
+    I::Item: AsRef<str>,
+{
+    let (graph, mut errors) = build_graph(wiki, call_sites, data_flow_edges);
     if let Err(decision_errors) = graph.validate_decisions(decision_note_ids) {
         for error in decision_errors.into_vec() {
             if !errors.contains(&error) {
@@ -491,6 +557,15 @@ pub enum GraphError {
         /// Unknown note ID.
         note_id: String,
     },
+    /// A data-flow edge endpoint does not name a wiki note.
+    DataFlowUnknownNote {
+        /// Unknown note ID.
+        note_id: String,
+        /// Source file containing the `derive!` call.
+        file: PathBuf,
+        /// 1-based source line.
+        line: usize,
+    },
 }
 
 impl fmt::Display for GraphError {
@@ -540,6 +615,16 @@ impl fmt::Display for GraphError {
             Self::UnknownDecisionNote { note_id } => {
                 write!(f, "decision note `{note_id}` does not exist in the wiki")
             }
+            Self::DataFlowUnknownNote {
+                note_id,
+                file,
+                line,
+            } => write!(
+                f,
+                "data-flow edge at {}:{} references unknown ID `{note_id}`",
+                file.display(),
+                line
+            ),
         }
     }
 }
