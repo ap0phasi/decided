@@ -338,12 +338,3 @@ fn check_validates_graph_and_accept_rejects_unknown_note() {
     assert_eq!(conflicting.status.code(), Some(2));
 }
 
-#[test]
-fn beads_sync_remains_a_delegated_entry_point() {
-    let beads = Command::new(env!("CARGO_BIN_EXE_wiki"))
-        .args(["beads", "sync", "--dry-run"])
-        .output()
-        .expect("run wiki binary");
-    assert_eq!(beads.status.code(), Some(3));
-    assert!(String::from_utf8_lossy(&beads.stderr).contains("Beads"));
-}

@@ -162,6 +162,9 @@ pub struct CheckReport {
     pub notes: Vec<NoteCheckReport>,
     /// Flat status map, sorted by note ID.
     pub statuses: BTreeMap<String, Status>,
+    /// Directly open/provisional decision note IDs, sorted.
+    #[serde(default)]
+    pub open_decisions: Vec<String>,
     /// Provisional decisions rejected by release mode.
     pub release_rejected: Vec<String>,
     /// Number of `sql check` blocks that failed.
@@ -204,6 +207,13 @@ impl CheckReport {
         let _ = writeln!(&mut output, "run_id: {}", self.run_id);
         let _ = writeln!(&mut output, "git_commit: {}", self.git_commit);
         let _ = writeln!(&mut output, "data_snapshot: {}", self.data_snapshot);
+        if !self.open_decisions.is_empty() {
+            let _ = writeln!(
+                &mut output,
+                "open_decisions: {}",
+                self.open_decisions.join(", ")
+            );
+        }
         for note in &self.notes {
             let _ = writeln!(&mut output, "note {} {}", note.note_id, note.status);
             for query in &note.queries {
@@ -453,6 +463,7 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
         }
     };
 
+    let open_decisions: Vec<String> = provisional_ids.iter().cloned().collect();
     let mut queries_by_note: BTreeMap<String, Vec<QueryReport>> = BTreeMap::new();
     let mut check_failed: BTreeSet<String> = BTreeSet::new();
     let mut check_failures = 0usize;
@@ -565,6 +576,7 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
         data_snapshot,
         notes,
         statuses,
+        open_decisions,
         release_rejected,
         check_failures,
     })
