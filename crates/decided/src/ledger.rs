@@ -209,14 +209,7 @@ impl Ledger {
 
     /// Ensure the append-only ledger table exists.
     pub fn ensure_schema(&self) -> Result<(), LedgerError> {
-        if let Some(parent) = self.path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
-        }
-        let conn = Connection::open(&self.path)?;
-        conn.execute_batch(CREATE_TABLE_SQL)?;
-        Ok(())
+        self.ensure_table(CREATE_TABLE_SQL)
     }
 
     /// Append a single row to the ledger.
@@ -233,34 +226,26 @@ impl Ledger {
         if rows.is_empty() {
             return Ok(());
         }
-        let conn = Connection::open(&self.path)?;
-        conn.execute_batch("BEGIN TRANSACTION;")?;
-        for row in rows {
-            let result = conn.execute(
-                INSERT_SQL,
-                params![
-                    row.run_timestamp,
-                    row.run_id,
-                    row.note_id,
-                    row.check_id,
-                    row.query_kind,
-                    row.result_status,
-                    row.detail,
-                    row.decision_status,
-                    row.git_commit,
-                    row.data_snapshot,
-                ],
-            );
-            if let Err(error) = result {
-                let _ = conn.execute_batch("ROLLBACK;");
-                return Err(LedgerError::DuckDb(error));
+        self.with_transaction(|conn| {
+            for row in rows {
+                conn.execute(
+                    INSERT_SQL,
+                    params![
+                        row.run_timestamp,
+                        row.run_id,
+                        row.note_id,
+                        row.check_id,
+                        row.query_kind,
+                        row.result_status,
+                        row.detail,
+                        row.decision_status,
+                        row.git_commit,
+                        row.data_snapshot,
+                    ],
+                )?;
             }
-        }
-        if let Err(error) = conn.execute_batch("COMMIT;") {
-            let _ = conn.execute_batch("ROLLBACK;");
-            return Err(LedgerError::DuckDb(error));
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Return whether the ledger database file already exists.
@@ -273,20 +258,7 @@ impl Ledger {
     ///
     /// A missing ledger returns an empty vector.
     pub fn read_all(&self) -> Result<Vec<LedgerRow>, LedgerError> {
-        if !self.path.exists() {
-            return Ok(Vec::new());
-        }
-        let conn = Connection::open(&self.path)?;
-        let mut statement = match conn.prepare(SELECT_SQL) {
-            Ok(statement) => statement,
-            Err(error) => {
-                if !self.path.exists() {
-                    return Ok(Vec::new());
-                }
-                return Err(LedgerError::DuckDb(error));
-            }
-        };
-        let mapped = statement.query_map([], |row| {
+        let mut rows = self.read_table(SELECT_SQL, |row| {
             let detail: Option<String> = row.get(6)?;
             let decision_status: Option<String> = row.get(7)?;
             Ok(LedgerRow {
@@ -302,10 +274,6 @@ impl Ledger {
                 data_snapshot: row.get(9)?,
             })
         })?;
-        let mut rows = Vec::new();
-        for row in mapped {
-            rows.push(row?);
-        }
         rows.sort_by(|left, right| {
             (
                 &left.run_timestamp,
@@ -330,14 +298,7 @@ impl Ledger {
 
     /// Ensure the additive append-only proof ledger table exists.
     pub fn ensure_proof_schema(&self) -> Result<(), LedgerError> {
-        if let Some(parent) = self.path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
-        }
-        let conn = Connection::open(&self.path)?;
-        conn.execute_batch(CREATE_PROOF_TABLE_SQL)?;
-        Ok(())
+        self.ensure_table(CREATE_PROOF_TABLE_SQL)
     }
 
     /// Append a single proof row to `decided_proof_ledger`.
@@ -354,56 +315,35 @@ impl Ledger {
         if rows.is_empty() {
             return Ok(());
         }
-        let conn = Connection::open(&self.path)?;
-        conn.execute_batch("BEGIN TRANSACTION;")?;
-        for row in rows {
-            let result = conn.execute(
-                INSERT_PROOF_SQL,
-                params![
-                    row.run_timestamp,
-                    row.run_id,
-                    row.note_id,
-                    row.check_name,
-                    row.harness,
-                    row.component,
-                    row.command,
-                    row.result,
-                    row.detail,
-                    row.duration_ms as i64,
-                    row.git_commit,
-                    row.input_hashes,
-                ],
-            );
-            if let Err(error) = result {
-                let _ = conn.execute_batch("ROLLBACK;");
-                return Err(LedgerError::DuckDb(error));
+        self.with_transaction(|conn| {
+            for row in rows {
+                conn.execute(
+                    INSERT_PROOF_SQL,
+                    params![
+                        row.run_timestamp,
+                        row.run_id,
+                        row.note_id,
+                        row.check_name,
+                        row.harness,
+                        row.component,
+                        row.command,
+                        row.result,
+                        row.detail,
+                        row.duration_ms as i64,
+                        row.git_commit,
+                        row.input_hashes,
+                    ],
+                )?;
             }
-        }
-        if let Err(error) = conn.execute_batch("COMMIT;") {
-            let _ = conn.execute_batch("ROLLBACK;");
-            return Err(LedgerError::DuckDb(error));
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Read every proof ledger row in deterministic order.
     ///
     /// A missing ledger returns an empty vector.
     pub fn read_proof_rows(&self) -> Result<Vec<ProofLedgerRow>, LedgerError> {
-        if !self.path.exists() {
-            return Ok(Vec::new());
-        }
-        let conn = Connection::open(&self.path)?;
-        let mut statement = match conn.prepare(SELECT_PROOF_SQL) {
-            Ok(statement) => statement,
-            Err(error) => {
-                if !self.path.exists() {
-                    return Ok(Vec::new());
-                }
-                return Err(LedgerError::DuckDb(error));
-            }
-        };
-        let mapped = statement.query_map([], |row| {
+        let mut rows = self.read_table(SELECT_PROOF_SQL, |row| {
             let detail: Option<String> = row.get(8)?;
             let duration: i64 = row.get(9)?;
             Ok(ProofLedgerRow {
@@ -421,10 +361,6 @@ impl Ledger {
                 input_hashes: row.get(11)?,
             })
         })?;
-        let mut rows = Vec::new();
-        for row in mapped {
-            rows.push(row?);
-        }
         rows.sort_by(|left, right| {
             (
                 &left.run_timestamp,
@@ -445,6 +381,58 @@ impl Ledger {
     /// Return the number of proof ledger rows, or zero when it does not exist.
     pub fn proof_row_count(&self) -> Result<usize, LedgerError> {
         self.read_proof_rows().map(|rows| rows.len())
+    }
+
+    /// Create the ledger parent directory and ensure one table schema exists.
+    ///
+    /// `decided_ledger` and `decided_proof_ledger` share these mechanics while
+    /// keeping their SQL schemas explicit; keep both schemas and row mappers
+    /// in sync when adding columns.
+    fn ensure_table(&self, create_sql: &str) -> Result<(), LedgerError> {
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let conn = Connection::open(&self.path)?;
+        conn.execute_batch(create_sql)?;
+        Ok(())
+    }
+
+    /// Run `write` inside one append-only transaction, rolling back on error.
+    fn with_transaction<F>(&self, write: F) -> Result<(), LedgerError>
+    where
+        F: FnOnce(&Connection) -> Result<(), duckdb::Error>,
+    {
+        let conn = Connection::open(&self.path)?;
+        conn.execute_batch("BEGIN TRANSACTION;")?;
+        if let Err(error) = write(&conn) {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(LedgerError::DuckDb(error));
+        }
+        if let Err(error) = conn.execute_batch("COMMIT;") {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(LedgerError::DuckDb(error));
+        }
+        Ok(())
+    }
+
+    /// Read and map all rows from a table, returning empty when the file is absent.
+    fn read_table<T, F>(&self, select_sql: &str, map_row: F) -> Result<Vec<T>, LedgerError>
+    where
+        F: FnMut(&duckdb::Row<'_>) -> Result<T, duckdb::Error>,
+    {
+        if !self.path.exists() {
+            return Ok(Vec::new());
+        }
+        let conn = Connection::open(&self.path)?;
+        let mut statement = conn.prepare(select_sql)?;
+        let mapped = statement.query_map([], map_row)?;
+        let mut rows = Vec::new();
+        for row in mapped {
+            rows.push(row?);
+        }
+        Ok(rows)
     }
 }
 

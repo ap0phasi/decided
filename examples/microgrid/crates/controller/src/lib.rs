@@ -7,18 +7,8 @@
 //! decision records. Numeric unit types declare their admissible ranges once
 //! through [`Admissible`]; proof harnesses read those same constants.
 
+pub use decided::Admissible;
 use decided::{decided, derive, open, Decided, Open};
-
-/// Admissible numeric range for a unit type.
-///
-/// The constants are the single source of truth for proof harnesses and range
-/// validation. A value outside `MIN..=MAX` is not an admissible input.
-pub trait Admissible {
-    /// Inclusive lower bound.
-    const MIN: f64;
-    /// Inclusive upper bound.
-    const MAX: f64;
-}
 
 macro_rules! unit_type {
     ($name:ident, $docs:literal) => {
@@ -214,41 +204,46 @@ impl ControllerConfig {
     /// Usable battery energy between the reserve floor and full charge.
     #[must_use]
     pub fn usable_battery_kwh(&self) -> f64 {
-        let capacity = self.battery_capacity_kwh.value.0;
-        let reserve = self.battery_reserve_floor.value.0;
-        capacity
-            * (1.0 - reserve / 100.0)
-            * self.inverter_efficiency.value
-            * self.wiring_efficiency.value
+        usable_energy(
+            self.battery_capacity_kwh.value,
+            self.battery_reserve_floor.value,
+            self.inverter_efficiency.value,
+            self.wiring_efficiency.value,
+        )
     }
 
     /// Maximum battery charge power in kW from capacity and charge C-rate.
     #[must_use]
     pub fn max_charge_kw(&self) -> f64 {
-        self.battery_capacity_kwh.value.0 * self.charge_rate_limit.value.0
+        c_rate_power(
+            self.battery_capacity_kwh.value,
+            self.charge_rate_limit.value,
+        )
     }
 
     /// Maximum battery discharge power in kW from capacity and discharge C-rate.
     #[must_use]
     pub fn max_discharge_kw(&self) -> f64 {
-        self.battery_capacity_kwh.value.0 * self.discharge_rate_limit.value.0
+        c_rate_power(
+            self.battery_capacity_kwh.value,
+            self.discharge_rate_limit.value,
+        )
     }
 
     /// Required inverter apparent power rating in kVA.
     #[must_use]
     pub fn required_inverter_kva(&self) -> f64 {
-        self.peak_load_kw.value.0 * self.inverter_margin.value
+        inverter_rating(self.peak_load_kw.value, self.inverter_margin.value)
     }
 
     /// Required PV array size in kWp from nightly load, site yield, and margin.
     #[must_use]
     pub fn required_pv_kwp(&self) -> f64 {
-        let yield_floor = self.site_solar_yield.value.0;
-        if yield_floor <= 0.0 {
-            0.0
-        } else {
-            self.nightly_load_kwh.value.0 / yield_floor * self.pv_sizing_margin.value
-        }
+        pv_capacity(
+            self.nightly_load_kwh.value,
+            self.site_solar_yield.value,
+            self.pv_sizing_margin.value,
+        )
     }
 
     /// Effective charge power limit after both C-rate and inverter rating.

@@ -677,3 +677,124 @@ fn failed_proofs_map_dedup_reopen_update_and_never_auto_accept() {
         note_fail_before
     );
 }
+
+#[test]
+fn stale_proof_maps_to_failed_proof_bead_and_never_auto_accepts() {
+    let fixture = Fixture::new("stale-proof");
+    fs::create_dir_all(fixture.base.join("src")).unwrap();
+    fs::write(fixture.base.join("src/lib.rs"), "pub fn checked() {}\n").unwrap();
+    let note = "Proof claim.\n\n\
+                ```proof check=claim-holds\n\
+                component = crate::checked\n\
+                harness = claim_holds\n\
+                sources = src/lib.rs\n\
+                command = true\n\
+                ```\n";
+    fixture.write_note("verified_claim", note);
+    fixture.write_note("dependent", "Rests on ![[verified_claim]].\n");
+
+    let accept_options = AcceptOptions {
+        note_id: "dependent".to_string(),
+        wiki_dir: fixture.wiki.clone(),
+        lock_file: fixture.lock_file.clone(),
+        root: fixture.base.clone(),
+        values: QueryParams::new(),
+        source_roots: Vec::new(),
+        scan_sources: true,
+        json: false,
+    };
+    execute_accept(&accept_options).unwrap();
+    let acceptance_before = fs::read(&fixture.lock_file).unwrap();
+    let note_before = fs::read_to_string(fixture.wiki.join("verified_claim.md")).unwrap();
+    let sources_before = fs::read_to_string(&fixture.sources).unwrap();
+
+    let prove = Command::new(env!("CARGO_BIN_EXE_wiki"))
+        .args(["prove", "--wiki-dir"])
+        .arg(&fixture.wiki)
+        .arg("--ledger")
+        .arg(&fixture.ledger)
+        .output()
+        .expect("run wiki prove");
+    assert_eq!(
+        prove.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&prove.stderr)
+    );
+
+    // Edit a declared proof source after the recorded PASS so freshness is STALE.
+    fs::write(
+        fixture.base.join("src/lib.rs"),
+        "pub fn checked() { let _ = 1; }\n",
+    )
+    .unwrap();
+    let source_after = fs::read_to_string(fixture.base.join("src/lib.rs")).unwrap();
+
+    let dry = fixture.sync(&["--dry-run", "--json"]);
+    assert_eq!(
+        dry.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let dry_report = parse_report(&dry);
+    let proof_key = BeadKey::for_failed_proof("verified_claim", "claim-holds");
+    assert_eq!(
+        proof_key.dedup_key(),
+        "verified_claim:failed-proof:claim-holds"
+    );
+    let dry_issue = dry_report
+        .issues
+        .iter()
+        .find(|issue| issue.key == proof_key)
+        .expect("STALE proof must map to a failed-proof item");
+    assert_eq!(dry_issue.action, BeadAction::WouldCreate);
+    assert_eq!(fixture.command_count("create"), 0);
+    assert_eq!(fixture.command_count("update"), 0);
+    assert_eq!(fixture.command_count("reopen"), 0);
+    assert_eq!(fixture.command_count("close"), 0);
+    assert_eq!(fs::read(&fixture.lock_file).unwrap(), acceptance_before);
+    assert_eq!(
+        fs::read_to_string(fixture.wiki.join("verified_claim.md")).unwrap(),
+        note_before
+    );
+    assert_eq!(
+        fs::read_to_string(&fixture.sources).unwrap(),
+        sources_before
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.base.join("src/lib.rs")).unwrap(),
+        source_after
+    );
+
+    // Applying through the fake `bd` adapter records STALE proof metadata on
+    // the failed-proof Bead without writing acceptance.
+    fixture.clear_log();
+    let apply = fixture.sync(&["--json"]);
+    assert_eq!(
+        apply.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&apply.stderr)
+    );
+    let apply_report = parse_report(&apply);
+    let applied_issue = apply_report
+        .issues
+        .iter()
+        .find(|issue| issue.key == proof_key)
+        .expect("failed-proof issue");
+    assert_eq!(applied_issue.action, BeadAction::Created);
+    let log = fixture.log();
+    assert!(
+        log.contains("verified_claim:failed-proof:claim-holds"),
+        "{log}"
+    );
+    assert!(log.contains("decided.proof_result"), "{log}");
+    assert!(log.contains("STALE"), "{log}");
+    assert!(log.contains("decided.check_name"), "{log}");
+    assert_eq!(fs::read(&fixture.lock_file).unwrap(), acceptance_before);
+    assert_eq!(
+        fs::read_to_string(&fixture.sources).unwrap(),
+        sources_before
+    );
+}

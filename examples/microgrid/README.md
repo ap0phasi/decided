@@ -17,8 +17,8 @@ root target cache and offline dependencies.
 - `crates/sim/` — `microgrid-sim`, deterministic seed-42 evidence generator with
   `baseline`, `spike`, `long-outage`, `heatwave`, and `pilot-ready` scenarios.
 - `crates/proofs/` — `microgrid-proofs`, a self-contained exhaustive checker for
-  the five controller invariants with counterexample witnesses and negative
-  tests.
+  the five controller invariants over threshold/timer and configuration-region
+  abstractions, with counterexample witnesses and negative tests.
 - `wiki/` — baseline decisions, open decisions with ready queries, derived
   values, evidence notes with SQL checks, and five proof-claim notes.
 - `sources.sql` — DuckDB views over `evidence/*.csv`.
@@ -198,9 +198,12 @@ run). Any non-`PASS` proof makes its note `FAIL` and makes `wiki check` exit
 
 ### Admissible ranges
 
-The controller's numeric unit types implement the `Admissible` trait once:
+The numeric unit types implement the shared `decided::Admissible` trait once;
+the controller re-exports it (`pub use decided::Admissible;`) so example callers
+keep importing `microgrid_controller::Admissible`:
 
 ```rust
+// crates/decided/src/admissible.rs (re-exported by microgrid-controller)
 pub trait Admissible {
     const MIN: f64;
     const MAX: f64;

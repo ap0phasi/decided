@@ -327,6 +327,44 @@ fn proof_failure_overrides_provisional_and_marks_dependents_suspect_in_both_mode
     }
 }
 
+#[test]
+fn editing_proof_block_declaration_reports_stale_without_executing_command() {
+    let fixture = Fixture::new("declaration-stale");
+    fixture.write_note(
+        "verified_claim",
+        &fixture.proof_note("touch command-ran.txt && echo proof-ok"),
+    );
+    let marker = fixture.base.join("command-ran.txt");
+
+    let proved = fixture.prove(&["--json"]);
+    assert_eq!(
+        proved.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&proved.stderr)
+    );
+    assert!(marker.exists());
+    fs::remove_file(&marker).unwrap();
+
+    // Edit a declaration field other than `sources` (keep command identical).
+    let original = fs::read_to_string(fixture.wiki.join("verified_claim.md")).unwrap();
+    let edited = original.replace("component = crate::checked", "component = crate::changed");
+    assert_ne!(edited, original);
+    fixture.write_note("verified_claim", &edited);
+
+    let draft = assert_proof_state(&fixture, "--draft", ProofResult::Stale, 1, Status::Fail);
+    let detail = draft.notes[0].proofs[0].detail.as_deref().unwrap_or("");
+    assert!(
+        detail.to_lowercase().contains("changed") || detail.contains("input"),
+        "{detail}"
+    );
+    assert_proof_state(&fixture, "--release", ProofResult::Stale, 1, Status::Fail);
+    assert!(
+        !marker.exists(),
+        "wiki check must not execute proof commands for a stale declaration"
+    );
+}
+
 fn fmt_note(fixture: &Fixture) {
     let content = fixture.proof_note("exit 3");
     let content = content.replace(
