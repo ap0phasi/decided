@@ -1,0 +1,75 @@
+{
+  "schema": "decided.proof-locks.v1",
+  "records": {
+    "proof_critical_loads_never_shed:dispatch-never-sheds-critical": {
+      "note_id": "proof_critical_loads_never_shed",
+      "check_name": "dispatch-never-sheds-critical",
+      "component": "microgrid_controller::dispatch",
+      "harness": "dispatch_never_sheds_critical",
+      "command": "cargo run -q -p microgrid-proofs -- dispatch_never_sheds_critical",
+      "result": "PASS",
+      "input_hash": "sha256:3f863f43056dcf0ffe5a619faac18a801a11bdb3a2f6ff5f9935621e0e8bb7c8",
+      "run_id": "2026-12-28T15:15:21Z-2736280-1798470921448335519-0",
+      "run_timestamp": "2026-12-28T15:15:21Z",
+      "git_commit": "649025c9bf6bb953959bd6669d254b6999ba2bdc",
+      "duration_ms": 13033,
+      "detail": "stdout:\nPASS dispatch_never_sheds_critical"
+    },
+    "proof_generator_hysteresis:generator-hysteresis": {
+      "note_id": "proof_generator_hysteresis",
+      "check_name": "generator-hysteresis",
+      "component": "microgrid_controller::dispatch",
+      "harness": "generator_hysteresis",
+      "command": "cargo run -q -p microgrid-proofs -- generator_hysteresis",
+      "result": "PASS",
+      "input_hash": "sha256:90d2343182ebb0808263c84efa3cc36c932d6547e44083fed93b49277c39ff88",
+      "run_id": "2026-12-28T15:15:21Z-2736280-1798470921448335519-0",
+      "run_timestamp": "2026-12-28T15:15:21Z",
+      "git_commit": "649025c9bf6bb953959bd6669d254b6999ba2bdc",
+      "duration_ms": 544,
+      "detail": "stdout:\nPASS generator_hysteresis"
+    },
+    "proof_power_within_limits:dispatch-power-within-limits": {
+      "note_id": "proof_power_within_limits",
+      "check_name": "dispatch-power-within-limits",
+      "component": "microgrid_controller::dispatch",
+      "harness": "dispatch_power_within_limits",
+      "command": "cargo run -q -p microgrid-proofs -- dispatch_power_within_limits",
+      "result": "PASS",
+      "input_hash": "sha256:c9aa9a96c71e71191477894eb21fcdf44583d30c5d349f0c38402e239ee61d94",
+      "run_id": "2026-12-28T15:15:21Z-2736280-1798470921448335519-0",
+      "run_timestamp": "2026-12-28T15:15:21Z",
+      "git_commit": "649025c9bf6bb953959bd6669d254b6999ba2bdc",
+      "duration_ms": 429,
+      "detail": "stdout:\nPASS dispatch_power_within_limits"
+    },
+    "proof_shed_order:shed-order": {
+      "note_id": "proof_shed_order",
+      "check_name": "shed-order",
+      "component": "microgrid_controller::dispatch",
+      "harness": "shed_order",
+      "command": "cargo run -q -p microgrid-proofs -- shed_order",
+      "result": "PASS",
+      "input_hash": "sha256:a916f28d7613369475114b8f34438cfaea01d7330fcb801bcdf24109f0bebeb2",
+      "run_id": "2026-12-28T15:15:21Z-2736280-1798470921448335519-0",
+      "run_timestamp": "2026-12-28T15:15:21Z",
+      "git_commit": "649025c9bf6bb953959bd6669d254b6999ba2bdc",
+      "duration_ms": 407,
+      "detail": "stdout:\nPASS shed_order"
+    },
+    "proof_soc_bounds:dispatch-soc-bounds": {
+      "note_id": "proof_soc_bounds",
+      "check_name": "dispatch-soc-bounds",
+      "component": "microgrid_controller::dispatch",
+      "harness": "dispatch_soc_bounds",
+      "command": "cargo run -q -p microgrid-proofs -- dispatch_soc_bounds",
+      "result": "PASS",
+      "input_hash": "sha256:07cb9897a4c2b42d58975e0dd426aa575410845c9da22c98a08087465af21469",
+      "run_id": "2026-12-28T15:15:21Z-2736280-1798470921448335519-0",
+      "run_timestamp": "2026-12-28T15:15:21Z",
+      "git_commit": "649025c9bf6bb953959bd6669d254b6999ba2bdc",
+      "duration_ms": 407,
+      "detail": "stdout:\nPASS dispatch_soc_bounds"
+    }
+  }
+}

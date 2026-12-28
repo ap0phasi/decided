@@ -7,7 +7,7 @@
 //! decision records. Numeric unit types declare their admissible ranges once
 //! through [`Admissible`]; proof harnesses read those same constants.
 
-use decided::Decided;
+use decided::{decided, derive, open, Decided, Open};
 
 /// Admissible numeric range for a unit type.
 ///
@@ -21,7 +21,7 @@ pub trait Admissible {
 }
 
 macro_rules! unit_type {
-    ($name:ident, $docs:literal, $min:expr, $max:expr) => {
+    ($name:ident, $docs:literal) => {
         #[doc = $docs]
         #[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
         pub struct $name(pub f64);
@@ -39,39 +39,104 @@ macro_rules! unit_type {
                 self.0
             }
         }
-
-        impl Admissible for $name {
-            const MIN: f64 = $min;
-            const MAX: f64 = $max;
-        }
     };
 }
 
-unit_type!(
-    Percent,
-    "State of charge or reserve floor in percent.",
-    0.0,
-    100.0
-);
-unit_type!(Kw, "Real power in kilowatts.", 0.0, 100.0);
-unit_type!(Kwh, "Energy in kilowatt-hours.", 0.0, 100.0);
-unit_type!(
-    KwhPerKwp,
-    "Yield in kilowatt-hours per kilowatt-peak.",
-    0.0,
-    20.0
-);
-unit_type!(Celsius, "Temperature in degrees Celsius.", -20.0, 60.0);
-unit_type!(
-    Kva,
-    "Apparent power rating in kilovolt-amperes.",
-    0.0,
-    150.0
-);
-unit_type!(Cr, "Battery C-rate.", 0.0, 1.0);
-unit_type!(Hours, "Duration in hours.", 0.0, 168.0);
-unit_type!(Minutes, "Duration in minutes.", 0.0, 1440.0);
-unit_type!(Seconds, "Duration in seconds.", 0.0, 86_400.0);
+unit_type!(Percent, "State of charge or reserve floor in percent.");
+unit_type!(Kw, "Real power in kilowatts.");
+unit_type!(Kwh, "Energy in kilowatt-hours.");
+unit_type!(KwhPerKwp, "Yield in kilowatt-hours per kilowatt-peak.");
+unit_type!(Celsius, "Temperature in degrees Celsius.");
+unit_type!(Kva, "Apparent power rating in kilovolt-amperes.");
+unit_type!(Cr, "Battery C-rate.");
+unit_type!(Hours, "Duration in hours.");
+unit_type!(Minutes, "Duration in minutes.");
+unit_type!(Seconds, "Duration in seconds.");
+
+// Ranges are declared explicitly (rather than inside the unit_type! macro) so
+// the Decided source scanner can extract them from the crate's Rust syntax.
+
+impl Admissible for Percent {
+    const MIN: f64 = 0.0;
+    const MAX: f64 = 100.0;
+}
+
+impl Admissible for Kw {
+    const MIN: f64 = 0.0;
+    const MAX: f64 = 100.0;
+}
+
+impl Admissible for Kwh {
+    const MIN: f64 = 0.0;
+    const MAX: f64 = 100.0;
+}
+
+impl Admissible for KwhPerKwp {
+    const MIN: f64 = 0.0;
+    const MAX: f64 = 20.0;
+}
+
+impl Admissible for Celsius {
+    const MIN: f64 = -20.0;
+    const MAX: f64 = 60.0;
+}
+
+impl Admissible for Kva {
+    const MIN: f64 = 0.0;
+    const MAX: f64 = 150.0;
+}
+
+impl Admissible for Cr {
+    const MIN: f64 = 0.0;
+    const MAX: f64 = 1.0;
+}
+
+impl Admissible for Hours {
+    const MIN: f64 = 0.0;
+    const MAX: f64 = 168.0;
+}
+
+impl Admissible for Minutes {
+    const MIN: f64 = 0.0;
+    const MAX: f64 = 1440.0;
+}
+
+impl Admissible for Seconds {
+    const MIN: f64 = 0.0;
+    const MAX: f64 = 86_400.0;
+}
+
+/// Baseline battery chemistries in the microgrid example.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatteryChemistry {
+    /// Lithium iron phosphate chemistry.
+    Lfp,
+}
+
+/// Config and derived values produced by the wiki-backed example call sites.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MicrogridExampleValues {
+    /// Controller configuration built from the baseline and assumed values.
+    pub config: ControllerConfig,
+    /// Chosen battery chemistry.
+    pub battery_chemistry: Decided<BatteryChemistry>,
+    /// Open assumption for the critical load audit.
+    pub critical_load_kw: Open<Kw>,
+    /// Open assumption for site solar yield.
+    pub site_solar_yield: Open<KwhPerKwp>,
+    /// Usable battery energy between reserve floor and full charge.
+    pub usable_battery_kwh: Decided<f64>,
+    /// Days of nightly load covered by usable battery energy.
+    pub autonomy_days: Decided<f64>,
+    /// Maximum charge power from capacity and charge C-rate.
+    pub max_charge_kw: Decided<f64>,
+    /// Maximum discharge power from capacity and discharge C-rate.
+    pub max_discharge_kw: Decided<f64>,
+    /// Required inverter apparent power rating.
+    pub required_inverter_kva: Decided<f64>,
+    /// Required PV array size from nightly load, site yield, and margin.
+    pub required_pv_kwp: Decided<f64>,
+}
 
 /// Noncritical load classes in declared shedding priority order.
 ///
@@ -202,6 +267,143 @@ impl ControllerConfig {
     #[must_use]
     pub fn generator_stop_soc(&self) -> f64 {
         (self.generator_start_soc.value.0 + 20.0).min(100.0)
+    }
+}
+
+fn usable_energy(capacity: Kwh, reserve: Percent, inverter: f64, wiring: f64) -> f64 {
+    capacity.0 * (1.0 - reserve.0 / 100.0) * inverter * wiring
+}
+
+fn autonomy(usable_kwh: f64, nightly_kwh: Kwh) -> f64 {
+    if nightly_kwh.0 > 0.0 {
+        usable_kwh / nightly_kwh.0
+    } else {
+        0.0
+    }
+}
+
+fn c_rate_power(capacity: Kwh, rate: Cr) -> f64 {
+    capacity.0 * rate.0
+}
+
+fn inverter_rating(peak_kw: Kw, margin: f64) -> f64 {
+    peak_kw.0 * margin
+}
+
+fn pv_capacity(nightly_kwh: Kwh, solar_yield: KwhPerKwp, margin: f64) -> f64 {
+    if solar_yield.0 > 0.0 {
+        nightly_kwh.0 / solar_yield.0 * margin
+    } else {
+        0.0
+    }
+}
+
+/// Example configuration built from wiki-backed `decided!`, `open!`, and
+/// `derive!` call sites.
+///
+/// Each baseline decision note has exactly one `decided!` site below; the two
+/// open assumptions use `open!`, and the six derived note values use
+/// `derive!` with upstream bindings so the source scanner records data-flow
+/// edges and provisional propagation.
+#[must_use]
+// `derive!` requires a closure so the source scanner can resolve upstream
+// parameter bindings; direct function paths are not valid macro input.
+#[allow(clippy::redundant_closure)]
+pub fn wiki_backed_values() -> MicrogridExampleValues {
+    let battery_chemistry = decided!("battery_chemistry", BatteryChemistry::Lfp);
+    let battery_capacity_kwh = decided!("battery_capacity_kwh", Kwh(20.0));
+    let battery_reserve_floor = decided!("battery_reserve_floor", Percent(20.0));
+    let charge_rate_limit = decided!("charge_rate_limit", Cr(0.3));
+    let discharge_rate_limit = decided!("discharge_rate_limit", Cr(0.5));
+    let inverter_efficiency = decided!("inverter_efficiency", 0.92);
+    let wiring_efficiency = decided!("wiring_efficiency", 0.95);
+    let inverter_margin = decided!("inverter_margin", 1.25);
+    let peak_load_kw = decided!("peak_load_kw", Kw(5.0));
+    let nightly_load_kwh = decided!("nightly_load_kwh", Kwh(4.5));
+    let max_expected_outage_hours = decided!("max_expected_outage_hours", Hours(48.0));
+    let winter_yield_floor = decided!("winter_yield_floor", KwhPerKwp(2.5));
+    let generator_start_soc = decided!("generator_start_soc", Percent(25.0));
+    let generator_min_runtime_min = decided!("generator_min_runtime_min", Minutes(30.0));
+    let generator_min_off_time_min = decided!("generator_min_off_time_min", Minutes(30.0));
+    let pv_sizing_margin = decided!("pv_sizing_margin", 1.2);
+    let logging_interval = decided!("logging_interval", Seconds(60.0));
+
+    let critical_load_kw = open!("critical_load_kw", assume: Kw(0.8));
+    let site_solar_yield = open!("site_solar_yield", assume: KwhPerKwp(4.2));
+
+    let usable_battery_kwh = derive!(
+        "usable_battery_kwh",
+        |battery_capacity_kwh, battery_reserve_floor, inverter_efficiency, wiring_efficiency| {
+            usable_energy(
+                battery_capacity_kwh,
+                battery_reserve_floor,
+                inverter_efficiency,
+                wiring_efficiency,
+            )
+        }
+    );
+    let autonomy_days = derive!("autonomy_days", |usable_battery_kwh, nightly_load_kwh| {
+        autonomy(usable_battery_kwh, nightly_load_kwh)
+    });
+    let max_charge_kw = derive!(
+        "max_charge_kw",
+        |battery_capacity_kwh, charge_rate_limit| c_rate_power(
+            battery_capacity_kwh,
+            charge_rate_limit
+        )
+    );
+    let max_discharge_kw = derive!(
+        "max_discharge_kw",
+        |battery_capacity_kwh, discharge_rate_limit| c_rate_power(
+            battery_capacity_kwh,
+            discharge_rate_limit
+        )
+    );
+    let required_inverter_kva =
+        derive!("required_inverter_kva", |peak_load_kw, inverter_margin| {
+            inverter_rating(peak_load_kw, inverter_margin)
+        });
+    let required_pv_kwp = derive!(
+        "required_pv_kwp",
+        |nightly_load_kwh, site_solar_yield, pv_sizing_margin| pv_capacity(
+            nightly_load_kwh,
+            site_solar_yield,
+            pv_sizing_margin
+        )
+    );
+
+    let config = ControllerConfig {
+        battery_capacity_kwh,
+        battery_reserve_floor,
+        charge_rate_limit,
+        discharge_rate_limit,
+        inverter_efficiency,
+        wiring_efficiency,
+        inverter_margin,
+        peak_load_kw,
+        critical_load_kw: critical_load_kw.into(),
+        nightly_load_kwh,
+        max_expected_outage_hours,
+        winter_yield_floor,
+        site_solar_yield: site_solar_yield.into(),
+        generator_start_soc,
+        generator_min_runtime_min,
+        generator_min_off_time_min,
+        pv_sizing_margin,
+        logging_interval,
+    };
+
+    MicrogridExampleValues {
+        config,
+        battery_chemistry,
+        critical_load_kw,
+        site_solar_yield,
+        usable_battery_kwh,
+        autonomy_days,
+        max_charge_kw,
+        max_discharge_kw,
+        required_inverter_kva,
+        required_pv_kwp,
     }
 }
 
@@ -457,6 +659,21 @@ mod tests {
         assert!((cfg.required_inverter_kva() - 6.25).abs() < 1e-12);
         assert!((cfg.required_pv_kwp() - 4.5 / 4.2 * 1.2).abs() < 1e-12);
         assert!((cfg.generator_stop_soc() - 45.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn wiki_backed_values_match_baseline_spec_and_formulas() {
+        let values = wiki_backed_values();
+        assert_eq!(values.battery_chemistry.value, BatteryChemistry::Lfp);
+        assert_eq!(values.critical_load_kw.value, Kw(0.8));
+        assert_eq!(values.site_solar_yield.value, KwhPerKwp(4.2));
+        assert!((values.usable_battery_kwh.value - 20.0 * 0.8 * 0.92 * 0.95).abs() < 1e-12);
+        assert!((values.autonomy_days.value - values.usable_battery_kwh.value / 4.5).abs() < 1e-12);
+        assert!((values.max_charge_kw.value - 6.0).abs() < 1e-12);
+        assert!((values.max_discharge_kw.value - 10.0).abs() < 1e-12);
+        assert!((values.required_inverter_kva.value - 6.25).abs() < 1e-12);
+        assert!((values.required_pv_kwp.value - 4.5 / 4.2 * 1.2).abs() < 1e-12);
+        assert_eq!(values.config.battery_capacity_kwh.value, Kwh(20.0));
     }
 
     #[test]

@@ -136,7 +136,7 @@ pub fn run_sim(options: &SimOptions) -> io::Result<()> {
         let ts = timestamp(hour);
         let hour_of_day = (hour % 24) as f64;
         let diurnal = ((hour_of_day - 7.0) / 24.0 * std::f64::consts::TAU).sin();
-        let mut load = 1.7 + 0.55 * diurnal + rng.range(-0.08, 0.08);
+        let mut load = 1.0 + 0.55 * diurnal + rng.range(-0.08, 0.08);
         if options.scenario == Scenario::Spike && hour == 72 {
             load += 12.0;
         }

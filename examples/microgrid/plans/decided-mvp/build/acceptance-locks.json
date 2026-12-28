@@ -1,0 +1,328 @@
+{
+  "schema": "decided.acceptance-locks.v1",
+  "records": {
+    "autonomy_days": {
+      "lock": {
+        "note_hash": "sha256:bb1b807bee8ed3a762ff2d1c02ed18245a04771ab35c3a404c8cbd41f8b418c2",
+        "value_hash": "sha256:e3a23d908bbbab450acef91352a9037f5f941ebcbe8f4271d033a642a9faf8a5",
+        "dependency_hashes": {
+          "nightly_load_kwh": "sha256:a8e9d12c61859b342459fb49e6af399f6e0219f1360673b92432a51ba719cb06",
+          "usable_battery_kwh": "sha256:ece8a1e30d1de5e683e58dc2744bdbce2ac4f4ec9468e92339c0624c5acc0dbb"
+        },
+        "hash": "sha256:e6de548864acbc96d3b52283c530793ebdd0658d5289faa8b505956e5eb9a368"
+      },
+      "accepted_at": "2026-12-28T15:22:24Z",
+      "accepted_by": "pi"
+    },
+    "battery_capacity_kwh": {
+      "lock": {
+        "note_hash": "sha256:98df2edf20107ebbd730e78d8f10487020b02d183138ed085f5e4d1b68c469d9",
+        "value_hash": "sha256:585348dbd28810f9a34f57be46f000c5f9effab894d074713d93fe7ccfeb3b76",
+        "dependency_hashes": {
+          "battery_chemistry": "sha256:e4a2d4b85bf799f926c4d5f1699485a0d890239487a0f73f0e4a96dfa1fdbf51"
+        },
+        "hash": "sha256:2445aec05e99aca8abb0e3901e8d28a4cf71934818d874f45dff2367a178de6d"
+      },
+      "accepted_at": "2026-12-28T15:22:25Z",
+      "accepted_by": "pi"
+    },
+    "battery_chemistry": {
+      "lock": {
+        "note_hash": "sha256:018260d3348dbcfcb38c1fd351da543a1f68ae48fbd55e090ad9a2306f33f6a0",
+        "value_hash": "sha256:19ab837e838aa4974fa358ae4af07250a8885aba6bd7f2dd33e26138f402c72c",
+        "dependency_hashes": {
+          "battery_temperature_profile": "sha256:52b8494517f298f006e3a5c975dd259025c030fd3ece0f926166f56d8532d96f"
+        },
+        "hash": "sha256:e4a2d4b85bf799f926c4d5f1699485a0d890239487a0f73f0e4a96dfa1fdbf51"
+      },
+      "accepted_at": "2026-12-28T15:22:25Z",
+      "accepted_by": "pi"
+    },
+    "battery_reserve_floor": {
+      "lock": {
+        "note_hash": "sha256:f24bf6717f258cbe4ff2318164f4bc0b634517e0e2f3dcc139071addab9c22fe",
+        "value_hash": "sha256:585348dbd28810f9a34f57be46f000c5f9effab894d074713d93fe7ccfeb3b76",
+        "dependency_hashes": {},
+        "hash": "sha256:3acb56cce8281e2f566c0f7ee25531e5d0216b72b65415dedf5a76eabd94790f"
+      },
+      "accepted_at": "2026-12-28T15:22:26Z",
+      "accepted_by": "pi"
+    },
+    "battery_temperature_profile": {
+      "lock": {
+        "note_hash": "sha256:07894d474834989532e7df44f1ecd2c07f705e419a6ae1fb06bffa17603be791",
+        "value_hash": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "dependency_hashes": {},
+        "hash": "sha256:52b8494517f298f006e3a5c975dd259025c030fd3ece0f926166f56d8532d96f"
+      },
+      "accepted_at": "2026-12-28T15:22:26Z",
+      "accepted_by": "pi"
+    },
+    "charge_rate_limit": {
+      "lock": {
+        "note_hash": "sha256:529598906bb66205101e6f101557c43615fc2c69e62352f9c1fc650b0facce5f",
+        "value_hash": "sha256:221764976efe04132774d96b0253cc31434c5261737469324f222621baf34b20",
+        "dependency_hashes": {
+          "battery_chemistry": "sha256:e4a2d4b85bf799f926c4d5f1699485a0d890239487a0f73f0e4a96dfa1fdbf51"
+        },
+        "hash": "sha256:6e16513a6e5b2298f29483843d73101b805a37f20b8e9c3c425c663d85f0ca35"
+      },
+      "accepted_at": "2026-12-28T15:22:26Z",
+      "accepted_by": "pi"
+    },
+    "discharge_rate_limit": {
+      "lock": {
+        "note_hash": "sha256:195feca64d6eb2eec27d55ddf83e564ab32a20311c4139102a84b2d554c74a57",
+        "value_hash": "sha256:d2cbad71ff333de67d07ec676e352ab7f38248eb69c942950157220607c55e84",
+        "dependency_hashes": {
+          "battery_chemistry": "sha256:e4a2d4b85bf799f926c4d5f1699485a0d890239487a0f73f0e4a96dfa1fdbf51"
+        },
+        "hash": "sha256:2c068473a1fa2e273ec0f1967750cffc410ad6eb2cbb15c1324c954b56d4916d"
+      },
+      "accepted_at": "2026-12-28T15:22:27Z",
+      "accepted_by": "pi"
+    },
+    "generator_min_off_time_min": {
+      "lock": {
+        "note_hash": "sha256:ce14442195f49a023abe9dd3d8816c6b6ac287978ff39f29aec2fe5ee858756e",
+        "value_hash": "sha256:26c9a96ce053a14dd88a71a4830c9cbed7e1fed7e3f3f8a0b0b6a58f3f0f02e6",
+        "dependency_hashes": {},
+        "hash": "sha256:8d89935842db3818810a1ef3270dfa4da4cfc21fb2024ffbff0e6de731af9050"
+      },
+      "accepted_at": "2026-12-28T15:22:27Z",
+      "accepted_by": "pi"
+    },
+    "generator_min_runtime_min": {
+      "lock": {
+        "note_hash": "sha256:35ffc41bb070bc0332e29cce602dd2b12d3a002ec4a00bf392fbe5e30a0005f3",
+        "value_hash": "sha256:26c9a96ce053a14dd88a71a4830c9cbed7e1fed7e3f3f8a0b0b6a58f3f0f02e6",
+        "dependency_hashes": {},
+        "hash": "sha256:89a81e6a2404cac9df49c2ee594d12074bfa6cac843e9c47da1493636fc25208"
+      },
+      "accepted_at": "2026-12-28T15:22:27Z",
+      "accepted_by": "pi"
+    },
+    "generator_start_soc": {
+      "lock": {
+        "note_hash": "sha256:6a33c127d8a76e62ab316aa4f2a00b29583fd787441b08d2979ff56f6aed289a",
+        "value_hash": "sha256:00c10b58d5c431fee46080cd1ce96bf2fd15a683255e9fc30ee0f672dad91424",
+        "dependency_hashes": {},
+        "hash": "sha256:5b1c8636cf768df746e4a8cd89243399b61dd0751b216265d7632ad2f4fc2334"
+      },
+      "accepted_at": "2026-12-28T15:22:27Z",
+      "accepted_by": "pi"
+    },
+    "inverter_efficiency": {
+      "lock": {
+        "note_hash": "sha256:6796ddf0e78a5d22df6a8a7738f0f91014580c9fdb5e4a16478ed92f777e42ce",
+        "value_hash": "sha256:0f06ac7db8e6851dd14cc47c4a331528b73aa262bb3e762571551095d8b0ad4e",
+        "dependency_hashes": {},
+        "hash": "sha256:d800c289b7e1cdf877c7681fadc02bdb4fedec2fb6bd0e1267a0f55faf9df115"
+      },
+      "accepted_at": "2026-12-28T15:22:28Z",
+      "accepted_by": "pi"
+    },
+    "inverter_margin": {
+      "lock": {
+        "note_hash": "sha256:59206d20a38199fd108579786fb7ea50f1ef7a6a69156c2604bfc8a2f2334b85",
+        "value_hash": "sha256:004a9e0878ff83e6b91f50d50dad439d2065c6cbb0d20f1f328b2fd75e085d6a",
+        "dependency_hashes": {},
+        "hash": "sha256:0d050cefa7589d2e5897138620c47f2941ee198877a9825b277c14583ded9e14"
+      },
+      "accepted_at": "2026-12-28T15:22:28Z",
+      "accepted_by": "pi"
+    },
+    "logging_interval": {
+      "lock": {
+        "note_hash": "sha256:35b52685faaf195a6ba2927e0e3de3a0ac97d7512890cd4116dc4242cab0847b",
+        "value_hash": "sha256:db58b6c40698d7371bbcff35d085e1bac5fa439d0de31eb8e0da7c47d27cb2a7",
+        "dependency_hashes": {},
+        "hash": "sha256:38d813f861a841b2602af1ba06d0745bde654c2b0d9cdbb4dd603e0ab04f1fd6"
+      },
+      "accepted_at": "2026-12-28T15:22:28Z",
+      "accepted_by": "pi"
+    },
+    "max_charge_kw": {
+      "lock": {
+        "note_hash": "sha256:b890d8a6a3f849a1a0c24175c4314db1129c5f89049dead172f2f688412aec93",
+        "value_hash": "sha256:15d0b33d11e2c08fae9c6af56ce9fa1b03240bb0de3f2d297ad44e0e736be3d5",
+        "dependency_hashes": {
+          "battery_capacity_kwh": "sha256:2445aec05e99aca8abb0e3901e8d28a4cf71934818d874f45dff2367a178de6d",
+          "charge_rate_limit": "sha256:6e16513a6e5b2298f29483843d73101b805a37f20b8e9c3c425c663d85f0ca35"
+        },
+        "hash": "sha256:cd7b474d1f8f3af47c07b54e2ea285e8dc163ff11522bdb20794a418ed9dd5e5"
+      },
+      "accepted_at": "2026-12-28T15:22:28Z",
+      "accepted_by": "pi"
+    },
+    "max_discharge_kw": {
+      "lock": {
+        "note_hash": "sha256:eca64e59b7570821d73dae876b08ebb9e0f724350e730811a6b6f4d9470bb9d8",
+        "value_hash": "sha256:4dd95b2412149aa9efb6a35fb2fe19ced7416106198ab68655b76cac0ec97acd",
+        "dependency_hashes": {
+          "battery_capacity_kwh": "sha256:2445aec05e99aca8abb0e3901e8d28a4cf71934818d874f45dff2367a178de6d",
+          "discharge_rate_limit": "sha256:2c068473a1fa2e273ec0f1967750cffc410ad6eb2cbb15c1324c954b56d4916d"
+        },
+        "hash": "sha256:8d3febb082d75b3b26fda54cb3140e426aef225a6e13634d86124236db8ee284"
+      },
+      "accepted_at": "2026-12-28T15:22:29Z",
+      "accepted_by": "pi"
+    },
+    "max_expected_outage_hours": {
+      "lock": {
+        "note_hash": "sha256:262c23988743f26f2991749403c3dbbc9a2edb160a91a44399b9c825b1e14244",
+        "value_hash": "sha256:de64346f732f769b937330885f1e58df7680789de7866df41100090c61111941",
+        "dependency_hashes": {
+          "outage_profile": "sha256:b4c24a6abc6ac495185cc87b522a8d8e229846bf5f91d31dd2654e1fdda30463"
+        },
+        "hash": "sha256:cd599a17ba6b024d0bcd42299c1661cf9fdfb6a5b52b742fe74a19acbac6fde3"
+      },
+      "accepted_at": "2026-12-28T15:22:29Z",
+      "accepted_by": "pi"
+    },
+    "nightly_load_kwh": {
+      "lock": {
+        "note_hash": "sha256:a1ae62c976d54a55d36e5a0e0917d997a81aa1a34842a0d6555450dca0b3c0bc",
+        "value_hash": "sha256:32209ccbf8a8e509b9027698cc173343a2695e8ecdbe899bf5335a3100c956fc",
+        "dependency_hashes": {
+          "site_load_profile": "sha256:26b8d9bdce5931b053adba7e5226e48f0f9ecbd4b7a8bf38aa99f6365757d07b"
+        },
+        "hash": "sha256:a8e9d12c61859b342459fb49e6af399f6e0219f1360673b92432a51ba719cb06"
+      },
+      "accepted_at": "2026-12-28T15:22:29Z",
+      "accepted_by": "pi"
+    },
+    "outage_profile": {
+      "lock": {
+        "note_hash": "sha256:17067dfd9ebc3b5e1955cc89a41be495166d70c2c991ef051218884c11e8dcac",
+        "value_hash": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "dependency_hashes": {},
+        "hash": "sha256:b4c24a6abc6ac495185cc87b522a8d8e229846bf5f91d31dd2654e1fdda30463"
+      },
+      "accepted_at": "2026-12-28T15:22:29Z",
+      "accepted_by": "pi"
+    },
+    "peak_load_kw": {
+      "lock": {
+        "note_hash": "sha256:70dacd8136b9573c661eed92fc9e3d1bd2ee43a91a83a69a60887a11c28772a6",
+        "value_hash": "sha256:a19a1584344c1f3783bff51524a5a4b86f2cc09356c9dbfb6af9cd236e314362",
+        "dependency_hashes": {
+          "site_load_profile": "sha256:26b8d9bdce5931b053adba7e5226e48f0f9ecbd4b7a8bf38aa99f6365757d07b"
+        },
+        "hash": "sha256:3a814c0955acc488739815c8a4a635a47b6fdf0c1c587b8b567a73ac3e9d5b3a"
+      },
+      "accepted_at": "2026-12-28T15:22:30Z",
+      "accepted_by": "pi"
+    },
+    "proof_generator_hysteresis": {
+      "lock": {
+        "note_hash": "sha256:7ccd1acea6f9acea4d8fa18b308586804d42cd838b7d3a45d320d4e9f484edcd",
+        "value_hash": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "dependency_hashes": {
+          "generator_min_off_time_min": "sha256:8d89935842db3818810a1ef3270dfa4da4cfc21fb2024ffbff0e6de731af9050",
+          "generator_min_runtime_min": "sha256:89a81e6a2404cac9df49c2ee594d12074bfa6cac843e9c47da1493636fc25208",
+          "generator_start_soc": "sha256:5b1c8636cf768df746e4a8cd89243399b61dd0751b216265d7632ad2f4fc2334"
+        },
+        "hash": "sha256:b1e5bde12b274d498c5bbd5bdb9322aa002199e7e60b03d6c9c7b81591dc6e17"
+      },
+      "accepted_at": "2026-12-28T15:22:30Z",
+      "accepted_by": "pi"
+    },
+    "proof_power_within_limits": {
+      "lock": {
+        "note_hash": "sha256:5a50f98dca1fd50eb94c84aeafcd079c5872024ab07c616b7edb656924a48a5d",
+        "value_hash": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "dependency_hashes": {
+          "battery_capacity_kwh": "sha256:2445aec05e99aca8abb0e3901e8d28a4cf71934818d874f45dff2367a178de6d",
+          "charge_rate_limit": "sha256:6e16513a6e5b2298f29483843d73101b805a37f20b8e9c3c425c663d85f0ca35",
+          "discharge_rate_limit": "sha256:2c068473a1fa2e273ec0f1967750cffc410ad6eb2cbb15c1324c954b56d4916d",
+          "inverter_margin": "sha256:0d050cefa7589d2e5897138620c47f2941ee198877a9825b277c14583ded9e14",
+          "peak_load_kw": "sha256:3a814c0955acc488739815c8a4a635a47b6fdf0c1c587b8b567a73ac3e9d5b3a"
+        },
+        "hash": "sha256:f46f9d0a73fec86ffe55d189a75b7269c10e5a1283c76fe3a9029b99d2bdb531"
+      },
+      "accepted_at": "2026-12-28T15:22:30Z",
+      "accepted_by": "pi"
+    },
+    "pv_sizing_margin": {
+      "lock": {
+        "note_hash": "sha256:8563dccdab25a214590fa8a845fb1d70696079c26f208247e5f53c4f518801ae",
+        "value_hash": "sha256:77ac319bfe1979e2d799d9e6987e65feb54f61511c03552ebae990826c208590",
+        "dependency_hashes": {},
+        "hash": "sha256:d24186b2a791b2e857ea8f63eb99301fd8bd51d7a620e877da1ae8be8df5b773"
+      },
+      "accepted_at": "2026-12-28T15:22:30Z",
+      "accepted_by": "pi"
+    },
+    "required_inverter_kva": {
+      "lock": {
+        "note_hash": "sha256:dd3cfe79d5d83edb84e3c5e9f167d0fd4b71a3cd1a624a11c657b268dfd276af",
+        "value_hash": "sha256:68cac64dfd7a07e91d0b3636a919ece52bd6bdee7a7cb3b3cda8a0908e21a126",
+        "dependency_hashes": {
+          "inverter_margin": "sha256:0d050cefa7589d2e5897138620c47f2941ee198877a9825b277c14583ded9e14",
+          "peak_load_kw": "sha256:3a814c0955acc488739815c8a4a635a47b6fdf0c1c587b8b567a73ac3e9d5b3a"
+        },
+        "hash": "sha256:acd43f3fbdc305f6a41d46dfe23fc5ea377dbf7e7132b7da72834ca5d949c8b3"
+      },
+      "accepted_at": "2026-12-28T15:22:31Z",
+      "accepted_by": "pi"
+    },
+    "site_load_profile": {
+      "lock": {
+        "note_hash": "sha256:00130d1fdb12f3acb8dbeedeeae89ad0f67e542ede5b73e1e53f3b8091f70fa3",
+        "value_hash": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "dependency_hashes": {},
+        "hash": "sha256:26b8d9bdce5931b053adba7e5226e48f0f9ecbd4b7a8bf38aa99f6365757d07b"
+      },
+      "accepted_at": "2026-12-28T15:22:31Z",
+      "accepted_by": "pi"
+    },
+    "usable_battery_kwh": {
+      "lock": {
+        "note_hash": "sha256:8b9448ae62512d19eb202f23a8b3ff46671067218c401d83f15cc9ea5b263060",
+        "value_hash": "sha256:a3b560724e28d2c90b506d57a016d932d0c491cbc265d43fe7f9cfc3b996be2a",
+        "dependency_hashes": {
+          "battery_capacity_kwh": "sha256:2445aec05e99aca8abb0e3901e8d28a4cf71934818d874f45dff2367a178de6d",
+          "battery_reserve_floor": "sha256:3acb56cce8281e2f566c0f7ee25531e5d0216b72b65415dedf5a76eabd94790f",
+          "inverter_efficiency": "sha256:d800c289b7e1cdf877c7681fadc02bdb4fedec2fb6bd0e1267a0f55faf9df115",
+          "wiring_efficiency": "sha256:d2a8a4fe56c8c41c12213712facc7491860f4b719f38aa7c9782eb29813c5134"
+        },
+        "hash": "sha256:ece8a1e30d1de5e683e58dc2744bdbce2ac4f4ec9468e92339c0624c5acc0dbb"
+      },
+      "accepted_at": "2026-12-28T15:22:31Z",
+      "accepted_by": "pi"
+    },
+    "winter_solar_yield": {
+      "lock": {
+        "note_hash": "sha256:1ed4b39706656dae0ef4356418ac31b7760a3945757f687be11b9fee73b0a119",
+        "value_hash": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "dependency_hashes": {},
+        "hash": "sha256:ef12105268aa0527438d318c5a371cfbd1e93a0eec30936c5a3ef093b2557818"
+      },
+      "accepted_at": "2026-12-28T15:22:32Z",
+      "accepted_by": "pi"
+    },
+    "winter_yield_floor": {
+      "lock": {
+        "note_hash": "sha256:6a10eefdc172489aeb5503e2c4fc6611fbde6856525793d9ac527b6d4964ea2a",
+        "value_hash": "sha256:b8736b999909049671d0ea075a42b308a5fbe2df1854899123fe09eb0ee9de61",
+        "dependency_hashes": {
+          "winter_solar_yield": "sha256:ef12105268aa0527438d318c5a371cfbd1e93a0eec30936c5a3ef093b2557818"
+        },
+        "hash": "sha256:5cd06cb006444836817de814082b48b2cafee73603efb873c8441c1d2e9a9ba8"
+      },
+      "accepted_at": "2026-12-28T15:22:32Z",
+      "accepted_by": "pi"
+    },
+    "wiring_efficiency": {
+      "lock": {
+        "note_hash": "sha256:da63fc612286ad3c10789627896c565b90654e9c867e3389fe8639463442ca37",
+        "value_hash": "sha256:22fa3ce4995af8d96fcd771f0e1f5d74d8a98f36c3eec8e95bdf7524926b0141",
+        "dependency_hashes": {},
+        "hash": "sha256:d2a8a4fe56c8c41c12213712facc7491860f4b719f38aa7c9782eb29813c5134"
+      },
+      "accepted_at": "2026-12-28T15:22:33Z",
+      "accepted_by": "pi"
+    }
+  }
+}
