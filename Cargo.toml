@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/decided",
+    "crates/decided-macros",
+    "crates/decided-cli",
+]
+exclude = [
+    "crates/decided-macros/tests/fixtures/success",
+    "crates/decided-macros/tests/fixtures/missing_note",
+    "crates/decided-macros/tests/fixtures/invalid_id",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+description = "Decided values with checkable wiki notes"
+repository = "https://github.com/gastownhall/decided"
+
+[workspace.dependencies]
+decided = { path = "crates/decided" }
+decided-macros = { path = "crates/decided-macros" }
+proc-macro2 = "1"
+quote = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+syn = { version = "2", features = ["full"] }

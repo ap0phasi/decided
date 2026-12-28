@@ -8,3 +8,6 @@
 # Gas City
 .beads/*
 !.beads/identity.toml
+
+# Rust build output
+target/

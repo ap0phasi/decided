@@ -1,0 +1,9 @@
+-- External read-only DuckDB views available to wiki SQL check and ready blocks.
+--
+-- Declare each external source once using a single CREATE VIEW statement, for
+-- example:
+--
+--   CREATE VIEW imu AS
+--   SELECT * FROM read_csv_auto('evidence/imu.csv');
+--
+-- The wiki check runner restricts queries to the views declared here.

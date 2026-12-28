@@ -1,0 +1,13 @@
+[package]
+name = "decided-cli"
+version.workspace = true
+edition.workspace = true
+description = "Operator-facing wiki command line interface"
+
+[lib]
+name = "decided_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "wiki"
+path = "src/main.rs"

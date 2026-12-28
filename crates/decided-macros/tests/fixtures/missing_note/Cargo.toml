@@ -1,0 +1,9 @@
+[package]
+name = "decided-macro-fixture-missing-note"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+decided = { path = "../../../../decided" }

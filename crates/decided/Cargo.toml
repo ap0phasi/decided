@@ -1,0 +1,12 @@
+[package]
+name = "decided"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+
+[dependencies]
+decided-macros = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
