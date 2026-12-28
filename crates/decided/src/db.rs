@@ -310,12 +310,10 @@ impl QueryParams {
     fn literal_for(&self, name: &str) -> Result<String, DbError> {
         if name == "as_of" {
             if let Some(as_of) = &self.as_of {
-                return Ok(quote_sql_string(as_of).ok_or_else(|| {
-                    DbError::InvalidParameterValue {
-                        name: name.to_owned(),
-                        message: "as_of cannot contain a NUL byte".to_owned(),
-                    }
-                })?);
+                return quote_sql_string(as_of).ok_or_else(|| DbError::InvalidParameterValue {
+                    name: name.to_owned(),
+                    message: "as_of cannot contain a NUL byte".to_owned(),
+                });
             }
         }
         match self.values.get(name) {
@@ -730,15 +728,20 @@ fn validate_select_tokens(tokens: &[Token]) -> Result<(), DbError> {
             }
             TokenKind::String(_) => {
                 // Reject replacement scans such as `FROM 'file.csv'`.
-                if index > 0 {
-                    if let TokenKind::Word(word) = &tokens[index - 1].kind {
-                        let lower = word.to_ascii_lowercase();
-                        if lower == "from" || lower == "join" {
-                            return Err(DbError::InvalidQuery(
-                                "direct file access is not allowed; query views declared in sources.sql"
-                                    .to_owned(),
-                            ));
-                        }
+                let previous = index
+                    .checked_sub(1)
+                    .and_then(|previous| tokens.get(previous));
+                if let Some(Token {
+                    kind: TokenKind::Word(word),
+                    ..
+                }) = previous
+                {
+                    let lower = word.to_ascii_lowercase();
+                    if lower == "from" || lower == "join" {
+                        return Err(DbError::InvalidQuery(
+                            "direct file access is not allowed; query views declared in sources.sql"
+                                .to_owned(),
+                        ));
                     }
                 }
             }

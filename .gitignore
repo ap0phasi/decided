@@ -1,17 +1,21 @@
-# Beads / Dolt files (added by bd init)
-.dolt/
-*.db
-.beads-credential-key
-.beads/proxieddb/
-*.gate.lock*
-
-# Gas City
-.beads/*
-!.beads/identity.toml
-
 # Rust build output
 target/
 
 # Generated Decided ledger files
 *.duckdb
 *.duckdb.wal
+
+# Beads / Dolt local state
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*
+
+# Gas City local rig/runtime state
+/.gc/
+/.pi/
+/.agents/
+/.beads/
+/worktrees/
+/plans/
