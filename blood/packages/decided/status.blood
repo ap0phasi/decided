@@ -1,0 +1,211 @@
+namespace decided
+
+pub struct DecisionStatusInput {
+    pub provisional: bool,
+    pub check_failed: bool,
+    pub proof_failed: bool,
+    pub current_lock: AcceptanceLock,
+    pub accepted_lock: Option<AcceptanceLock>,
+    pub dependencies: Vec<str>,
+}
+
+pub fn DecisionStatusInput.new(
+    current_lock: AcceptanceLock,
+    accepted_lock: Option<AcceptanceLock>,
+) -> DecisionStatusInput {
+    DecisionStatusInput {
+        provisional: false,
+        check_failed: false,
+        proof_failed: false,
+        current_lock: current_lock.clone(),
+        accepted_lock: accepted_lock.clone(),
+        dependencies: [],
+    }
+}
+
+pub fn compute_status(input: DecisionStatusInput, dependency_statuses: Vec<Status>) -> Status {
+    if input.proof_failed {
+        return .Fail
+    }
+    let dep_provisional: bool = false
+    let dep_non_ok: bool = false
+    for status in dependency_statuses {
+        if status == Status.Provisional {
+            dep_provisional = true
+        }
+        if status != Status.Ok {
+            dep_non_ok = true
+        }
+    }
+    if input.provisional || dep_provisional {
+        return .Provisional
+    }
+    if input.check_failed {
+        return .Fail
+    }
+    if input.accepted_lock.is_none() {
+        return .Unaccepted
+    }
+    match input.accepted_lock {
+        .None => .Unaccepted,
+        .Some(accepted) => {
+            let diff = AcceptanceLock.diff(accepted, input.current_lock)
+            if diff.note_changed || diff.value_changed {
+                return .Unaccepted
+            }
+            if dep_non_ok {
+                return .Suspect
+            }
+            if diff.dependency_changes.len() > 0 || !LockDiff.is_match(diff) {
+                return .Unaccepted
+            }
+            .Ok
+        },
+    }
+}
+
+pub struct StatusGraph {
+    pub decisions: Map<str, DecisionStatusInput>,
+}
+
+pub fn StatusGraph.new() -> StatusGraph {
+    StatusGraph { decisions: Map.new<str, DecisionStatusInput>() }
+}
+
+pub fn StatusGraph.insert(mut graph: StatusGraph, id: str, input: DecisionStatusInput) {
+    graph.decisions.insert(id.clone(), input.clone())
+}
+
+pub fn StatusGraph.len(graph: StatusGraph) -> u64 {
+    graph.decisions.len()
+}
+
+priv fn compute_visit(
+    graph: StatusGraph,
+    id: str,
+    mut memo: Map<str, Status>,
+    mut visiting: Vec<str>,
+) -> Status fails { Error } {
+    let cached = memo.get_cloned_str(id)
+    if cached is .Some(status) {
+        return status
+    }
+    let input_opt = graph.decisions.get_cloned_str(id)
+    if input_opt is .None {
+        fail Error.UnknownDecision { id: id.clone() }
+    }
+    let input = input_opt ?? DecisionStatusInput.new(
+        AcceptanceLock { note_hash: "", value_hash: "", dependency_hashes: [], hash: "" },
+        .None,
+    )
+    let position: Option<u64> = .None
+    for idx in 0..visiting.len() {
+        if visiting[idx] == id {
+            position = .Some(idx)
+            break
+        }
+    }
+    if position is .Some(start) {
+        let path = ""
+        let started = false
+        for idx in 0..visiting.len() {
+            if idx >= start {
+                if started {
+                    path.push(" -> ")
+                }
+                path.push(visiting[idx])
+                started = true
+            }
+        }
+        if started {
+            path.push(" -> ")
+        }
+        path.push(id)
+        fail Error.DependencyCycle { path }
+    }
+    visiting.push(id.clone())
+    let dependency_statuses: Vec<Status> = []
+    for dependency in input.dependencies {
+        if !graph.decisions.contains(dependency) {
+            fail Error.UnknownDependency {
+                id: id.clone(),
+                dependency: dependency.clone(),
+            }
+        }
+        let dependency_status = compute_visit(graph, dependency, mut memo, mut visiting)?
+        dependency_statuses.push(dependency_status)
+    }
+    let _ = visiting.pop() ?? ""
+    let status = compute_status(input, dependency_statuses)
+    memo.insert(id.clone(), status)
+    status
+}
+
+pub fn StatusGraph.status(graph: StatusGraph, id: str) -> Status fails { Error } {
+    let memo: Map<str, Status> = Map.new()
+    let visiting: Vec<str> = []
+    compute_visit(graph, id, mut memo, mut visiting)?
+}
+
+pub fn StatusGraph.compute_all(graph: StatusGraph) -> Map<str, Status> fails { Error } {
+    let memo: Map<str, Status> = Map.new()
+    let ids = graph.decisions.keys()
+    ids.sort()
+    for id in ids {
+        let visiting: Vec<str> = []
+        let _ = compute_visit(graph, id, mut memo, mut visiting)?
+    }
+    memo
+}
+
+pub fn provisional_decisions(statuses: Map<str, Status>) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in statuses.keys() {
+        let status = statuses.get_cloned_str(id) ?? Status.Ok
+        if status == Status.Provisional {
+            out.push(id.clone())
+        }
+    }
+    out.sort()
+    out
+}
+
+pub fn BuildMode.rejected(mode: BuildMode, statuses: Map<str, Status>) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in statuses.keys() {
+        let status = statuses.get_cloned_str(id) ?? Status.Ok
+        if !BuildMode.permits(mode, status) {
+            out.push(id.clone())
+        }
+    }
+    out.sort()
+    out
+}
+
+pub fn release_rejected(statuses: Map<str, Status>) -> Vec<str> {
+    BuildMode.rejected(BuildMode.Release, statuses)
+}
+
+pub fn BuildMode.enforce_status(mode: BuildMode, id: str, status: Status) fails { Error } {
+    if !BuildMode.permits(mode, status) {
+        fail Error.Invalid {
+            message: "release build rejects provisional decisions: $id",
+        }
+    }
+}
+
+pub fn BuildMode.enforce(mode: BuildMode, statuses: Map<str, Status>) fails { Error } {
+    let rejected = BuildMode.rejected(mode, statuses)
+    if rejected.len() > 0 {
+        let names = ""
+        for i in 0..rejected.len() {
+            if i > 0 {
+                names.push(", ")
+            }
+            names.push(rejected[i])
+        }
+        fail Error.Invalid {
+            message: "release build rejects provisional decisions: $names",
+        }
+    }
+}

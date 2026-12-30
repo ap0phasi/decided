@@ -1,0 +1,135 @@
+{
+  "schema": "decided.graph.v1",
+  "nodes": [
+    {
+      "id": "baffle_factor",
+      "value_kind": "decided",
+      "code_site": {
+        "file": "main.blood",
+        "line": 41,
+        "column": 40
+      }
+    },
+    {
+      "id": "contact_time",
+      "value_kind": "open",
+      "code_site": {
+        "file": "main.blood",
+        "line": 40,
+        "column": 16
+      }
+    },
+    {
+      "id": "imu_cutoff",
+      "value_kind": "decided",
+      "code_site": {
+        "file": "main.blood",
+        "line": 37,
+        "column": 18
+      }
+    },
+    {
+      "id": "imu_sample_rate",
+      "value_kind": null,
+      "code_site": null
+    },
+    {
+      "id": "overload_drop_oldest",
+      "value_kind": "decided",
+      "code_site": {
+        "file": "main.blood",
+        "line": 38,
+        "column": 20
+      }
+    },
+    {
+      "id": "peak_flow",
+      "value_kind": "decided",
+      "code_site": {
+        "file": "main.blood",
+        "line": 39,
+        "column": 16
+      }
+    },
+    {
+      "id": "tank_layout",
+      "value_kind": null,
+      "code_site": null
+    },
+    {
+      "id": "tank_volume",
+      "value_kind": "derive",
+      "code_site": {
+        "file": "main.blood",
+        "line": 42,
+        "column": 16
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "baffle_factor",
+      "to": "tank_layout",
+      "kind": "justification",
+      "origin": "wiki",
+      "file": null,
+      "line": 3
+    },
+    {
+      "from": "baffle_factor",
+      "to": "tank_volume",
+      "kind": "data_flow",
+      "origin": "code",
+      "file": "main.blood",
+      "line": 42
+    },
+    {
+      "from": "contact_time",
+      "to": "tank_volume",
+      "kind": "data_flow",
+      "origin": "code",
+      "file": "main.blood",
+      "line": 42
+    },
+    {
+      "from": "imu_cutoff",
+      "to": "imu_cutoff",
+      "kind": "SQL parameter",
+      "origin": "wiki",
+      "file": null,
+      "line": 7
+    },
+    {
+      "from": "imu_cutoff",
+      "to": "imu_cutoff",
+      "kind": "prose substitution",
+      "origin": "wiki",
+      "file": null,
+      "line": 3
+    },
+    {
+      "from": "imu_cutoff",
+      "to": "imu_sample_rate",
+      "kind": "justification",
+      "origin": "wiki",
+      "file": null,
+      "line": 4
+    },
+    {
+      "from": "imu_cutoff",
+      "to": "overload_drop_oldest",
+      "kind": "mention",
+      "origin": "wiki",
+      "file": null,
+      "line": 4
+    },
+    {
+      "from": "peak_flow",
+      "to": "tank_volume",
+      "kind": "data_flow",
+      "origin": "code",
+      "file": "main.blood",
+      "line": 42
+    }
+  ]
+}

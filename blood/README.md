@@ -1,0 +1,88 @@
+# Blood workspace
+
+The Blood implementation of Decided lives in this directory. The repository is
+a monorepo with two implementations of the same specification: the original
+Rust workspace under `crates/` and this Blood workspace. Both share the note
+grammar, lock/status contract, and repository layout, while differing in
+call-site mechanics, SQL dialect, ledger storage, and some optional features.
+See [`docs/blood.md`](../docs/blood.md) for the implementation and port guide,
+and [`docs/philosophy.md`](../docs/philosophy.md) for the design review.
+
+## Layout
+
+- `../workspace.blood`, `../package.lock` — Blood workspace members and pinned
+  external packages (`sql`, `sql.sqlite`, `bsqlite`, `tui`, `terminal`, `ui`,
+  `ui.tokens`, and their transitive dependencies).
+- `packages/decided/` — core library: values, model, wiki parser, graph
+  validation, source scanner, acceptance locks, status propagation, proof
+  freshness, `sources.sql` loading, SQLite SQL execution, JSONL ledger,
+  check/accept orchestration, and manifest/graph artifacts.
+- `packages/decided-cli/` — `decided` CLI (`check`, `accept`, `manifest`,
+  `graph`).
+- `packages/decided-tui/` — self-contained terminal UI built on `tui`.
+- `packages/decided-ui/` — self-contained native desktop UI built on `ui`.
+- `../examples/blood/worked/` — worked example with Blood call sites, wiki
+  notes, SQLite `sources.sql`, evidence, and generated artifacts.
+
+Package details are in the sibling READMEs:
+
+- [`packages/decided/README.md`](packages/decided/README.md)
+- [`packages/decided-cli/README.md`](packages/decided-cli/README.md)
+- [`packages/decided-tui/README.md`](packages/decided-tui/README.md)
+- [`packages/decided-ui/README.md`](packages/decided-ui/README.md)
+- [`../examples/blood/worked/README.md`](../examples/blood/worked/README.md)
+
+## Commands
+
+Run from the repository root:
+
+```sh
+blood pkg lock
+blood check
+blood test
+
+blood run decided_cli.main -- --help
+blood run decided_cli.main -- check --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+blood run decided_cli.main -- accept <note-id> --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+blood run decided_cli.main -- manifest --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+blood run decided_cli.main -- graph --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+
+blood run decided_tui.main -- --help
+blood build decided_tui.main -o target/decided-tui.exe
+blood build decided_ui.main -o decided-ui.exe
+```
+
+`blood pkg lock` refreshes the lock file after manifest changes. `blood check`
+type-checks the workspace and `blood test` runs the package tests. The CLI
+supports `check`, `accept`, `manifest`, and `graph` with `--draft`/`--release`,
+`--json`, and `--root`-relative path options. The TUI and UI open
+`examples/blood/worked` by default and expose explicit Reload, Accept, and Quit
+actions; accept always goes through `decided.accept`.
+
+## Example
+
+[`../examples/blood/worked/`](../examples/blood/worked/README.md) ports
+`examples/worked/src/lib.rs` using `decided.decided`, `decided.open`, and
+`decided.derive` call sites (`Hertz { value: 40.0 }`, `Overload.DropOldest`,
+`LitresPerSec { value: 100.0 }`, `Minutes { value: 30.0 }`, and derived
+`tank_volume`). Its SQLite-compatible wiki notes leave `contact_time` and
+`tank_volume` `PROVISIONAL` while the other notes settle at `OK`; draft check
+exits `0` and release check exits `1`. Generated
+`plans/decided-mvp/build/acceptance-locks.json` and `ledger.jsonl` are written
+through `decided accept` and `decided check`; never edit them by hand.
+
+## Notes and limits
+
+- Blood has no Rust-style proc macros here, so call sites are pure functions and
+  note existence is enforced by `decided check`/source scan/TUI/UI rather than
+  at compile time.
+- SQL runs on SQLite, not DuckDB. DuckDB-only functions (`median`,
+  `quantile_cont`, etc.) are not available; use the SQLite-compatible subset in
+  the Blood worked example.
+- The ledger is JSONL, proof execution remains Rust `wiki prove` (Blood checks
+  proof freshness read-only), admissible ranges are scanned but not yet enforced
+  in `decided check`, Beads is not ported, and `git_commit` currently reports
+  `"unknown"`.
+- The Rust gates and `SPEC.md` contract still apply. See
+  [`../README.md`](../README.md), [`../AGENTS.md`](../AGENTS.md), and
+  [`../SPEC.md`](../SPEC.md).

@@ -1,0 +1,177 @@
+namespace decided
+
+pub fn justification_dependencies(wiki: Wiki, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let note = wiki.get(id)
+    if note is .Some(value) {
+        for link in value.justifications {
+            if !out.contains(link.target) {
+                out.push(link.target.clone())
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+pub fn data_flow_dependencies(scan: Scan, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for site in scan.sites {
+        if site.kind == .Derive && site.note_id == id {
+            for upstream in site.upstream {
+                if !out.contains(upstream) {
+                    out.push(upstream.clone())
+                }
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+pub fn validate_links(wiki: Wiki) fails { Error } {
+    for id in wiki.ids {
+        let note = wiki.get(id)
+        if note is .Some(value) {
+            for link in value.mentions {
+                if !wiki.notes.contains(link.target) {
+                    fail Error.Invalid {
+                        message: "note `$id` line ${link.line} references unknown ID `${link.target}` in mention",
+                    }
+                }
+            }
+            for link in value.justifications {
+                if !wiki.notes.contains(link.target) {
+                    fail Error.Invalid {
+                        message: "note `$id` line ${link.line} references unknown ID `${link.target}` in justification",
+                    }
+                }
+            }
+            for substitution in value.substitutions {
+                if !wiki.notes.contains(substitution.id) {
+                    fail Error.Invalid {
+                        message: "note `$id` line ${substitution.line} references unknown ID `${substitution.id}` in prose substitution",
+                    }
+                }
+            }
+            for block in value.sql_blocks {
+                for parameter in block.parameters {
+                    if parameter.name == "as_of" {
+                        continue
+                    }
+                    if !wiki.notes.contains(parameter.name) {
+                        fail Error.Invalid {
+                            message: "note `$id` line ${parameter.line} references unknown ID `${parameter.name}` in SQL parameter",
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn visit_justifications(
+    wiki: Wiki,
+    node: str,
+    mut colors: Map<str, u64>,
+    mut stack: Vec<str>,
+) fails { Error } {
+    colors.insert(node.clone(), 1)
+    stack.push(node.clone())
+    let note = wiki.get(node)
+    if note is .Some(value) {
+        for link in value.justifications {
+            let target = link.target.clone()
+            if !wiki.notes.contains(target) {
+                continue
+            }
+            let color = colors.get_cloned_str(target) ?? 0
+            if color == 1 {
+                let position: Option<u64> = .None
+                for idx in 0..stack.len() {
+                    if stack[idx] == target {
+                        position = .Some(idx)
+                        break
+                    }
+                }
+                let start = position ?? 0
+                let path = ""
+                let started = false
+                for idx in 0..stack.len() {
+                    if idx >= start {
+                        if started {
+                            path.push(" -> ")
+                        }
+                        path.push(stack[idx])
+                        started = true
+                    }
+                }
+                if started {
+                    path.push(" -> ")
+                }
+                path.push(target)
+                fail Error.DependencyCycle { path }
+            }
+            if color == 0 {
+                visit_justifications(wiki, target, mut colors, mut stack)?
+            }
+        }
+    }
+    let _ = stack.pop() ?? ""
+    colors.insert(node.clone(), 2)
+}
+
+pub fn validate_justification_cycles(wiki: Wiki) fails { Error } {
+    let colors: Map<str, u64> = Map.new()
+    let stack: Vec<str> = []
+    for id in wiki.ids {
+        let color = colors.get_cloned_str(id) ?? 0
+        if color == 0 {
+            visit_justifications(wiki, id, mut colors, mut stack)?
+        }
+    }
+}
+
+pub fn validate_wiki(wiki: Wiki) fails { Error } {
+    validate_links(wiki)?
+    validate_justification_cycles(wiki)?
+}
+
+pub fn validate_sites(wiki: Wiki, scan: Scan) fails { Error } {
+    let decided_counts: Map<str, u64> = Map.new()
+    for site in scan.sites {
+        if !wiki.notes.contains(site.note_id) {
+            fail Error.Invalid {
+                message: "${site.kind.as_str()} call at ${site.file}:${site.line} references unknown ID `${site.note_id}`",
+            }
+        }
+        if site.kind == .Decided {
+            let count = decided_counts.get_cloned_str(site.note_id) ?? 0
+            decided_counts.insert(site.note_id.clone(), count + 1)
+        }
+    }
+    for site in scan.sites {
+        if site.kind == .Decided {
+            let count = decided_counts.get_cloned_str(site.note_id) ?? 0
+            if count > 1 {
+                fail Error.Invalid {
+                    message: "note `${site.note_id}` must have exactly one decided site, found $count",
+                }
+            }
+        }
+    }
+}
+
+pub fn lock_values(scan: Scan) -> Map<str, str> fails { Error } {
+    let values: Map<str, str> = Map.new()
+    for site in scan.sites {
+        if values.contains(site.note_id) {
+            fail Error.Invalid {
+                message: "duplicate code value ID `${site.note_id}` in manifest",
+            }
+        }
+        let canonical = ScalarValue.canonical(site.value)
+        values.insert(site.note_id.clone(), canonical)
+    }
+    values
+}

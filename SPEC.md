@@ -15,6 +15,17 @@ One system for building engineering software in which formal verification, Rust,
 
 The feel to aim for: a plain wiki and ordinary Rust, with very little schema. A tripped check says when to look again. A green one does not say the decision is good.
 
+## Implementations
+
+This specification is language-neutral. The monorepo contains two
+implementations of it: Rust under `crates/` and Blood under `blood/`.
+Binding-specific differences are documented in [`docs/blood.md`](docs/blood.md):
+Blood call sites are pure functions (`decided.decided`, `decided.open`,
+`decided.derive`) checked by `decided check` rather than inline macros, SQL uses
+the SQLite dialect, the ledger is JSONL, and self-contained TUI/UI packages are
+included. The rules and status definitions in this document remain the shared
+contract.
+
 ## Goal
 
 Subjective engineering choices stay attached to the code they affect, with prose, evidence and optional SQL that says when to look again. Humans and agents read the same files.

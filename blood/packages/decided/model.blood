@@ -1,0 +1,336 @@
+namespace decided
+
+@derive(Show, Eq)
+pub enum Error {
+    Io { path: str, message: str },
+    Parse { note: str, line: u64, message: str },
+    Invalid { message: str },
+    NotFound { id: str },
+    UnsupportedSchema { found: str },
+    UnknownDecision { id: str },
+    UnknownDependency { id: str, dependency: str },
+    DependencyCycle { path: str },
+    MissingSource { source: str },
+    UnreadableSource { source: str, message: str },
+    MalformedLock { message: str },
+    DuplicateAdmissible {
+        unit: str,
+        first_file: str,
+        first_line: u64,
+        second_file: str,
+        second_line: u64,
+    },
+}
+
+pub fn Error.describe(e: Error) -> str {
+    match e {
+        .Io { path, message } => "failed to read `$path`: $message",
+        .Parse { note, line, message } => "note `$note` (line $line): $message",
+        .Invalid { message } => "$message",
+        .NotFound { id } => "unknown ID `$id`",
+        .UnsupportedSchema { found } => "unsupported schema `$found`",
+        .UnknownDecision { id } => "unknown decision `$id`",
+        .UnknownDependency { id, dependency } => "decision `$id` depends on unknown decision `$dependency`",
+        .DependencyCycle { path } => "dependency cycle: $path",
+        .MissingSource { source } => "proof source `$source` is missing",
+        .UnreadableSource { source, message } => "proof source `$source` is unreadable: $message",
+        .MalformedLock { message } => "malformed lock file: $message",
+        .DuplicateAdmissible {
+            unit,
+            first_file,
+            first_line,
+            second_file,
+            second_line,
+        } => "duplicate Admissible implementation for unit `$unit` at $first_file:$first_line and $second_file:$second_line",
+    }
+}
+
+@derive(Copy, Show, Eq)
+pub enum Status {
+    Ok,
+    Fail,
+    Suspect,
+    Unaccepted,
+    Provisional,
+}
+
+pub fn Status.as_str(s: Status) -> str {
+    match s {
+        .Ok => "OK",
+        .Fail => "FAIL",
+        .Suspect => "SUSPECT",
+        .Unaccepted => "UNACCEPTED",
+        .Provisional => "PROVISIONAL",
+    }
+}
+
+pub fn Status.is_ok(s: Status) -> bool {
+    match s {
+        .Ok => true,
+        _ => false,
+    }
+}
+
+pub fn Status.is_provisional(s: Status) -> bool {
+    match s {
+        .Provisional => true,
+        _ => false,
+    }
+}
+
+@derive(Copy, Show, Eq)
+pub enum BuildMode {
+    Draft,
+    Release,
+}
+
+pub fn BuildMode.as_str(mode: BuildMode) -> str {
+    match mode {
+        .Draft => "draft",
+        .Release => "release",
+    }
+}
+
+pub fn BuildMode.permits(mode: BuildMode, status: Status) -> bool {
+    match mode {
+        .Draft => true,
+        .Release => match status {
+            .Provisional => false,
+            _ => true,
+        },
+    }
+}
+
+@derive(Show, Eq)
+pub struct CodeSite {
+    pub file: str,
+    pub line: u64,
+    pub column: u64,
+}
+
+@derive(Show, Eq)
+pub struct Link {
+    pub target: str,
+    pub line: u64,
+    pub column: u64,
+}
+
+@derive(Show, Eq)
+pub struct Substitution {
+    pub id: str,
+    pub line: u64,
+    pub column: u64,
+}
+
+@derive(Copy, Show, Eq)
+pub enum SqlBlockKind {
+    Check,
+    Ready,
+}
+
+pub fn SqlBlockKind.as_str(kind: SqlBlockKind) -> str {
+    match kind {
+        .Check => "check",
+        .Ready => "ready",
+    }
+}
+
+@derive(Show, Eq)
+pub struct SqlParameter {
+    pub name: str,
+    pub line: u64,
+    pub column: u64,
+}
+
+@derive(Show, Eq)
+pub struct SqlBlock {
+    pub kind: SqlBlockKind,
+    pub name: str,
+    pub sql: str,
+    pub line: u64,
+    pub parameters: Vec<SqlParameter>,
+}
+
+pub fn SqlBlock.code_parameters(block: SqlBlock) -> Vec<SqlParameter> {
+    let out: Vec<SqlParameter> = []
+    for parameter in block.parameters {
+        if parameter.name != "as_of" {
+            out.push(parameter.clone())
+        }
+    }
+    out
+}
+
+@derive(Show, Eq)
+pub struct ProofBlock {
+    pub name: str,
+    pub component: str,
+    pub harness: str,
+    pub sources: Vec<str>,
+    pub command: str,
+    pub line: u64,
+}
+
+pub struct Note {
+    pub id: str,
+    pub source: str,
+    pub mentions: Vec<Link>,
+    pub justifications: Vec<Link>,
+    pub substitutions: Vec<Substitution>,
+    pub sql_blocks: Vec<SqlBlock>,
+    pub proof_blocks: Vec<ProofBlock>,
+}
+
+pub fn Note.check_blocks(note: Note) -> Vec<SqlBlock> {
+    let out: Vec<SqlBlock> = []
+    for block in note.sql_blocks {
+        if block.kind == SqlBlockKind.Check {
+            out.push(block.clone())
+        }
+    }
+    out
+}
+
+pub fn Note.ready_blocks(note: Note) -> Vec<SqlBlock> {
+    let out: Vec<SqlBlock> = []
+    for block in note.sql_blocks {
+        if block.kind == SqlBlockKind.Ready {
+            out.push(block.clone())
+        }
+    }
+    out
+}
+
+pub fn Note.proof_block(note: Note, name: str) -> Option<ProofBlock> {
+    for block in note.proof_blocks {
+        if block.name == name {
+            return .Some(block.clone())
+        }
+    }
+    .None
+}
+
+pub struct Wiki {
+    pub notes: Map<str, Note>,
+    pub ids: Vec<str>,
+}
+
+pub fn Wiki.new() -> Wiki {
+    Wiki { notes: Map.new<str, Note>(), ids: [] }
+}
+
+pub fn Wiki.contains(wiki: Wiki, id: str) -> bool {
+    wiki.notes.contains(id)
+}
+
+pub fn Wiki.get(wiki: Wiki, id: str) -> Option<Note> {
+    wiki.notes.get_cloned_str(id)
+}
+
+pub fn Wiki.len(wiki: Wiki) -> u64 {
+    wiki.notes.len()
+}
+
+@derive(Copy, Show, Eq)
+pub enum ValueKind {
+    Decided,
+    Open,
+    Derive,
+}
+
+pub fn ValueKind.as_str(kind: ValueKind) -> str {
+    match kind {
+        .Decided => "decided",
+        .Open => "open",
+        .Derive => "derive",
+    }
+}
+
+pub enum ScalarValue {
+    Null,
+    Bool { value: bool },
+    Int { value: i64 },
+    Float { value: f64 },
+    Text { value: str },
+}
+
+pub fn ScalarValue.to_json(v: ScalarValue) -> std.json.Value {
+    match v {
+        .Null => std.json.Value.Null,
+        .Bool { value } => std.json.Value.Bool { value },
+        .Int { value } => std.json.Value.from_i64(value),
+        .Float { value } => std.json.Value.from_f64(value),
+        .Text { value } => std.json.Value.Str { value: value.clone() },
+    }
+}
+
+priv fn float_text(value: f64) -> str {
+    let out = ""
+    std.text.push_f64_shortest(mut out, value)
+    if !out.contains(".") && !out.contains("e") && !out.contains("E") && !out.contains("inf") && !out.contains("NaN") {
+        out.push(".0")
+    }
+    out
+}
+
+priv fn rust_debug_string(text: str) -> str {
+    let out = "\""
+    let n = text.len()
+    let seg_start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b = text.byte(i)
+        let escape: Option<str> = .None
+        if b == 34 {
+            escape = .Some("\\\"")
+        } else if b == 92 {
+            escape = .Some("\\\\")
+        } else if b == 10 {
+            escape = .Some("\\n")
+        } else if b == 13 {
+            escape = .Some("\\r")
+        } else if b == 9 {
+            escape = .Some("\\t")
+        } else if b == 0 {
+            escape = .Some("\\0")
+        }
+        if escape is .Some(replacement) {
+            out.push(text[seg_start..i])
+            out.push(replacement)
+            i += 1
+            seg_start = i
+        } else {
+            i += 1
+        }
+    }
+    out.push(text[seg_start..n])
+    out.push("\"")
+    out
+}
+
+pub fn ScalarValue.render(v: ScalarValue) -> str {
+    match v {
+        .Null => "null",
+        .Bool { value } => if value { "true" } else { "false" },
+        .Int { value } => "$value",
+        .Float { value } => float_text(value),
+        .Text { value } => value.clone(),
+    }
+}
+
+pub fn ScalarValue.canonical(v: ScalarValue) -> str {
+    match v {
+        .Null => "NULL",
+        .Bool { value } => if value { "true" } else { "false" },
+        .Int { value } => "$value",
+        .Float { value } => float_text(value),
+        .Text { value } => rust_debug_string(value),
+    }
+}
+
+pub fn render_pretty(value: std.json.Value) -> str {
+    let compact = value.encode()
+    let pretty = std.json.format_pretty(compact) ?? compact
+    pretty.push("\n")
+    pretty
+}

@@ -1,0 +1,202 @@
+namespace decided
+
+priv fn some_text(opt: Option<str>) -> str {
+    match opt {
+        .Some(value) => value.clone(),
+        .None => "",
+    }
+}
+
+test "scans decided open derive sites" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-scan")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let source = r#"let flow = decided.decided("peak_flow", LitresPerSec(100.0))
+let time = decided.open("contact_time", Minutes(30.0))
+let baffle = decided.decided("baffle_factor", 0.5)
+let tank = decided.derive("tank_volume", contact_volume(flow, time, baffle))
+let drop = decided.decided("drops", Overload.DropOldest)
+let flag = decided.decided("enabled", true)
+let count = decided.decided("count", 42)
+let offset = decided.decided("offset", -3)
+let name = decided.decided("name", "hello")
+"#
+        std.sys.write_text(std.path.join(dir, "lib.blood"), source)?
+        let scan = decided.scan_sources(dir)?
+        assert scan.sites.len() == 9
+        assert scan.admissible.len() == 0
+
+        let peak = scan.sites[0]
+        assert peak.note_id == "peak_flow"
+        assert peak.kind == decided.ValueKind.Decided
+        assert peak.file == "lib.blood"
+        assert peak.line == 1
+        assert peak.column == 12
+        assert peak.expression == "LitresPerSec(100.0)"
+        assert peak.arguments.len() == 2
+        assert peak.arguments[0] == "\"peak_flow\""
+        assert peak.arguments[1] == "LitresPerSec(100.0)"
+        assert some_text(peak.unit) == "LitresPerSec"
+        let peak_value = match peak.value {
+            .Float { value } => value,
+            _ => 0.0,
+        }
+        assert peak_value == 100.0
+
+        let time = scan.sites[1]
+        assert time.kind == decided.ValueKind.Open
+        assert some_text(time.unit) == "Minutes"
+
+        let baffle = scan.sites[2]
+        assert baffle.unit is .None
+        let baffle_value = match baffle.value {
+            .Float { value } => value,
+            _ => 0.0,
+        }
+        assert baffle_value == 0.5
+
+        let tank = scan.sites[3]
+        assert tank.kind == decided.ValueKind.Derive
+        assert tank.note_id == "tank_volume"
+        assert tank.expression == "contact_volume(flow, time, baffle)"
+        assert tank.upstream.len() == 3
+        assert tank.upstream[0] == "peak_flow"
+        assert tank.upstream[1] == "contact_time"
+        assert tank.upstream[2] == "baffle_factor"
+        let tank_text = match tank.value {
+            .Text { value } => value,
+            _ => "",
+        }
+        assert tank_text == "contact_volume(flow, time, baffle)"
+
+        let drop = scan.sites[4]
+        assert some_text(drop.unit) == "Overload"
+        let drop_text = match drop.value {
+            .Text { value } => value,
+            _ => "",
+        }
+        assert drop_text == "DropOldest"
+
+        let flag_value = match scan.sites[5].value {
+            .Bool { value } => value,
+            _ => false,
+        }
+        assert flag_value
+
+        let count_value = match scan.sites[6].value {
+            .Int { value } => value,
+            _ => 0,
+        }
+        assert count_value == 42
+
+        let offset_value = match scan.sites[7].value {
+            .Int { value } => value,
+            _ => 0,
+        }
+        assert offset_value == -3
+
+        let name_text = match scan.sites[8].value {
+            .Text { value } => value,
+            _ => "",
+        }
+        assert name_text == "hello"
+    }
+}
+
+test "scanner ignores comments strings and char literals" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-scan-lex")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let source = r##"// decided.decided("commented", 1)
+let text = "decided.decided(\"quoted\", 2)"
+let raw = r#"decided.decided("raw", 3)"#
+let ch = '"'
+let real = decided.decided("real", 4)
+"##
+        std.sys.write_text(std.path.join(dir, "lex.blood"), source)?
+        let scan = decided.scan_sources(dir)?
+        assert scan.sites.len() == 1
+        assert scan.sites[0].note_id == "real"
+    }
+}
+
+test "scanner reports malformed calls" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-scan-bad")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        std.sys.write_text(std.path.join(dir, "bad.blood"), r#"let x = decided.decided("a", 1, 2)"#)?
+        let result = try decided.scan_sources(dir)
+        assert result.is_err()
+        std.sys.write_text(std.path.join(dir, "bad.blood"), r#"let x = decided.decided(not_a_string, 1)"#)?
+        let result2 = try decided.scan_sources(dir)
+        assert result2.is_err()
+    }
+}
+
+test "scanner parses nested expressions and admissible ranges" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-scan-range")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let source = r#"pub type Percent = f64 where self >= 0.0 && self <= 100.0
+pub type Hertz = f64 where self >= -10.5 && self <= 200.0
+let nested = decided.decided("nested", compute(add(1, 2)))
+"#
+        std.sys.write_text(std.path.join(dir, "range.blood"), source)?
+        let scan = decided.scan_sources(dir)?
+        assert scan.admissible.len() == 2
+        assert scan.admissible[0].unit == "Percent"
+        assert scan.admissible[0].min == 0.0
+        assert scan.admissible[0].max == 100.0
+        assert scan.admissible[0].line == 1
+        assert scan.admissible[1].unit == "Hertz"
+        assert scan.admissible[1].min == -10.5
+        assert scan.admissible[1].max == 200.0
+        assert scan.sites.len() == 1
+        let site = scan.sites[0]
+        assert some_text(site.unit) == "compute"
+        let text = match site.value {
+            .Text { value } => value,
+            _ => "",
+        }
+        assert text == "add(1, 2)"
+    }
+}
+
+test "scanner skips test files and ignored directories" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-scan-skip")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all(std.path.join(dir, "src"))?
+        std.sys.Fs.make_dir_all(std.path.join(dir, "blood/packages/x"))?
+        std.sys.Fs.make_dir_all(std.path.join(dir, "target"))?
+        std.sys.Fs.make_dir_all(std.path.join(dir, ".hidden"))?
+        std.sys.Fs.make_dir_all(std.path.join(dir, "vendor"))?
+        std.sys.write_text(std.path.join(dir, "src/keep.blood"), r#"let a = decided.decided("keep", 1)"#)?
+        std.sys.write_text(std.path.join(dir, "src/other_tests.blood"), r#"let b = decided.decided("skip_test", 1)"#)?
+        std.sys.write_text(std.path.join(dir, "blood/packages/x/core.blood"), r#"let c = decided.decided("skip_blood", 1)"#)?
+        std.sys.write_text(std.path.join(dir, "target/t.blood"), r#"let d = decided.decided("skip_target", 1)"#)?
+        std.sys.write_text(std.path.join(dir, ".hidden/h.blood"), r#"let e = decided.decided("skip_hidden", 1)"#)?
+        std.sys.write_text(std.path.join(dir, "vendor/v.blood"), r#"let f = decided.decided("skip_vendor", 1)"#)?
+        let scan = decided.scan_sources(dir)?
+        assert scan.sites.len() == 1
+        assert scan.sites[0].note_id == "keep"
+        assert scan.sites[0].file == "src/keep.blood"
+    }
+}
+
+test "scanner rejects duplicate admissible units" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-scan-dup")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        std.sys.write_text(std.path.join(dir, "a.blood"), "pub type Percent = f64 where self >= 0.0 && self <= 100.0")?
+        std.sys.write_text(std.path.join(dir, "b.blood"), "pub type Percent = f64 where self >= 1.0 && self <= 50.0")?
+        let result = try decided.scan_sources(dir)
+        assert result.is_err()
+    }
+}

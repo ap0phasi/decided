@@ -1,0 +1,6 @@
+Package {
+    name: "decided-cli"
+    version: "0.1.0"
+    entry: "decided_cli.main"
+    deps: [Dep { name: "decided", caps: [.Clock, .Fs, .Stdio] }]
+}

@@ -1,0 +1,835 @@
+namespace decided_ui
+
+pub const VERSION: str = "0.1.0"
+
+pub struct AppConfig {
+    pub root: str = "."
+    pub wiki_dir: str = "examples/blood/worked/wiki"
+    pub sources: str = "examples/blood/worked/sources.sql"
+    pub scan_root: str = "examples/blood/worked"
+    pub lock_file: str = "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json"
+    pub ledger: str = "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl"
+    pub mode: decided.BuildMode = .Draft
+}
+
+pub enum CliAction {
+    Help,
+    Version,
+    Run(AppConfig),
+}
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Select(u64),
+    Reload,
+    Accept,
+    Quit,
+}
+
+pub struct UiState {
+    pub config: AppConfig,
+    pub report: decided.CheckReport,
+    pub wiki: decided.Wiki,
+    pub selected: u64,
+    pub message: str,
+}
+
+pub fn usage() -> str {
+    r#"decided-ui - self-contained desktop UI for decided wikis
+
+Usage:
+  decided-ui [options]
+
+Options:
+  --root <dir>          repository/root directory (default: .)
+  --wiki-dir <dir>      wiki note directory relative to root
+                        (default: examples/blood/worked/wiki)
+  --sources <path>      source declarations relative to root
+                        (default: examples/blood/worked/sources.sql)
+  --scan <dir>          source scan root relative to root
+                        (default: examples/blood/worked)
+  --lock-file <path>    acceptance lock file relative to root
+                        (default: examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json)
+  --ledger <path>       JSONL ledger relative to root
+                        (default: examples/blood/worked/plans/decided-mvp/build/ledger.jsonl)
+  --release             check in release mode (default: draft)
+  --draft               check in draft mode (default)
+  --help, -h            show this help and exit
+  --version, -V         print the version and exit
+
+With no overrides the UI opens the Blood worked example under
+examples/blood/worked. When --root is given, unspecified path options default
+to the standard layout relative to that root (wiki, sources.sql, the root scan
+tree, and the core lock/ledger defaults). Accepting a note is always an
+explicit action and goes through decided.accept (the only path that writes
+acceptance locks).
+"#
+}
+
+pub fn normalize_args(raw: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for arg in raw {
+        let split_done = false
+        if arg.starts_with("--") {
+            let n = arg.len()
+            for j in 2..n {
+                if arg.byte(j) == 61 {
+                    let name = arg[0..j].clone()
+                    let value = arg[j + 1..n].clone()
+                    out.push(name)
+                    out.push(value)
+                    split_done = true
+                    break
+                }
+            }
+        }
+        if !split_done {
+            out.push(arg.clone())
+        }
+    }
+    out
+}
+
+pub fn parse_args(raw: Vec<str>) -> Result<CliAction, str> {
+    let args = normalize_args(raw)
+    for arg in args {
+        if arg == "--help" || arg == "-h" || arg == "help" {
+            return Result.Ok(CliAction.Help)
+        }
+        if arg == "--version" || arg == "-V" {
+            return Result.Ok(CliAction.Version)
+        }
+    }
+    let root = "."
+    let wiki_dir = "examples/blood/worked/wiki"
+    let sources = "examples/blood/worked/sources.sql"
+    let scan_root = "examples/blood/worked"
+    let lock_file = "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json"
+    let ledger = "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl"
+    let saw_draft = false
+    let saw_release = false
+    let root_set = false
+    let wiki_set = false
+    let sources_set = false
+    let scan_set = false
+    let lock_set = false
+    let ledger_set = false
+    let i: u64 = 0
+    let n = args.len()
+    while i < n {
+        let arg = args[i].clone()
+        if arg == "--release" {
+            if saw_draft {
+                return Result.Err("`--draft` and `--release` cannot be combined")
+            }
+            saw_release = true
+            i += 1
+        } else if arg == "--draft" {
+            if saw_release {
+                return Result.Err("`--draft` and `--release` cannot be combined")
+            }
+            saw_draft = true
+            i += 1
+        } else if arg == "--root" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--root`")
+            }
+            root = args[i + 1].clone()
+            root_set = true
+            i += 2
+        } else if arg == "--wiki-dir" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--wiki-dir`")
+            }
+            wiki_dir = args[i + 1].clone()
+            wiki_set = true
+            i += 2
+        } else if arg == "--sources" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--sources`")
+            }
+            sources = args[i + 1].clone()
+            sources_set = true
+            i += 2
+        } else if arg == "--scan" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--scan`")
+            }
+            scan_root = args[i + 1].clone()
+            scan_set = true
+            i += 2
+        } else if arg == "--lock-file" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--lock-file`")
+            }
+            lock_file = args[i + 1].clone()
+            lock_set = true
+            i += 2
+        } else if arg == "--ledger" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--ledger`")
+            }
+            ledger = args[i + 1].clone()
+            ledger_set = true
+            i += 2
+        } else if arg.starts_with("--") {
+            return Result.Err("unknown option `$arg`")
+        } else {
+            return Result.Err("unexpected argument `$arg`")
+        }
+    }
+    if root_set {
+        if !wiki_set {
+            wiki_dir = "wiki"
+        }
+        if !sources_set {
+            sources = "sources.sql"
+        }
+        if !scan_set {
+            scan_root = ""
+        }
+        if !lock_set {
+            lock_file = ""
+        }
+        if !ledger_set {
+            ledger = ""
+        }
+    }
+    let mode = if saw_release { decided.BuildMode.Release } else { decided.BuildMode.Draft }
+    Result.Ok(CliAction.Run(AppConfig {
+        root,
+        wiki_dir,
+        sources,
+        scan_root,
+        lock_file,
+        ledger,
+        mode,
+    }))
+}
+
+pub fn clamp_selection(index: u64, count: u64) -> u64 {
+    if count == 0u64 {
+        0u64
+    } else if index >= count {
+        count - 1u64
+    } else {
+        index
+    }
+}
+
+pub fn split_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = text.len()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if text.byte(i) == 10 {
+            let end = i
+            if end > start && text.byte(end - 1) == 13 {
+                end -= 1
+            }
+            out.push(text[start..end].clone())
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < n || out.len() == 0 {
+        let end = n
+        if end > start && text.byte(end - 1) == 13 {
+            end -= 1
+        }
+        out.push(text[start..end].clone())
+    }
+    out
+}
+
+pub fn status_counts(notes: Vec<decided.NoteReport>) -> (u64, u64, u64, u64, u64) {
+    let ok: u64 = 0
+    let fail: u64 = 0
+    let suspect: u64 = 0
+    let unaccepted: u64 = 0
+    let provisional: u64 = 0
+    for note in notes {
+        match note.status {
+            .Ok => { ok += 1 },
+            .Fail => { fail += 1 },
+            .Suspect => { suspect += 1 },
+            .Unaccepted => { unaccepted += 1 },
+            .Provisional => { provisional += 1 },
+        }
+    }
+    (ok, fail, suspect, unaccepted, provisional)
+}
+
+priv fn config_resolve(root: str, path: str) -> str {
+    if std.path.is_abs(path) {
+        return path.clone()
+    }
+    if root.len() == 0 || root == "." {
+        return path.clone()
+    }
+    std.path.join(root, path)
+}
+
+priv fn empty_report(config: AppConfig) -> decided.CheckReport {
+    let root = config.root.clone()
+    let ledger = if config.ledger.len() == 0 {
+        decided.DEFAULT_LEDGER_FILE.clone()
+    } else {
+        config.ledger.clone()
+    }
+    let lock_file = if config.lock_file.len() == 0 {
+        decided.default_lock_path()
+    } else {
+        config.lock_file.clone()
+    }
+    decided.CheckReport {
+        mode: config.mode,
+        wiki_dir: config_resolve(root.clone(), config.wiki_dir.clone()),
+        sources: config_resolve(root.clone(), config.sources.clone()),
+        ledger: config_resolve(root.clone(), ledger),
+        lock_file: config_resolve(root.clone(), lock_file),
+        run_timestamp: "",
+        run_id: "",
+        git_commit: "",
+        data_snapshot: "",
+        notes: [],
+        statuses: Map.new<str, decided.Status>(),
+        open_decisions: [],
+        release_rejected: [],
+        check_failures: 0u64,
+        proved: 0u64,
+        failed: 0u64,
+        stale: 0u64,
+        missing: 0u64,
+    }
+}
+
+pub fn load_state(config: AppConfig) -> UiState needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let message = ""
+    let options = decided.CheckOptions {
+        wiki_dir: config.wiki_dir.clone(),
+        sources: config.sources.clone(),
+        ledger: config.ledger.clone(),
+        lock_file: config.lock_file.clone(),
+        root: config.root.clone(),
+        scan_root: config.scan_root.clone(),
+        mode: config.mode,
+        as_of: .None,
+    }
+    let report = match try { decided.check(options)? } {
+        .Ok(found) => found,
+        .Err(e) => {
+            message = "check error: ${decided.Error.describe(e)}"
+            empty_report(config)
+        },
+    }
+    let wiki_dir = report.wiki_dir.clone()
+    let wiki = match try { decided.load_wiki(wiki_dir)? } {
+        .Ok(found) => found,
+        .Err(e) => {
+            if message.len() == 0 {
+                message = "wiki error: ${decided.Error.describe(e)}"
+            }
+            decided.Wiki.new()
+        },
+    }
+    UiState {
+        config: config.clone(),
+        report,
+        wiki,
+        selected: 0u64,
+        message,
+    }
+}
+
+priv fn status_tone(status: decided.Status) -> ui.kit.BadgeTone {
+    match status {
+        .Ok => .Ok,
+        .Fail => .Danger,
+        .Suspect => .Warn,
+        .Unaccepted => .Neutral,
+        .Provisional => .Accent,
+    }
+}
+
+priv fn query_tone(status: str) -> ui.kit.BadgeTone {
+    if status == "PASS" || status == "READY" {
+        .Ok
+    } else if status == "FAIL" || status == "ERROR" {
+        .Danger
+    } else if status == "WAITING" {
+        .Warn
+    } else {
+        .Neutral
+    }
+}
+
+priv fn proof_tone(result: decided.ProofResult) -> ui.kit.BadgeTone {
+    match result {
+        .Pass => .Ok,
+        .Fail => .Danger,
+        .Stale => .Warn,
+        .Missing => .Neutral,
+    }
+}
+
+priv fn link_targets(links: Vec<decided.Link>) -> str {
+    let out = ""
+    let n = links.len()
+    for i in 0..n {
+        if i > 0 {
+            out.push(", ")
+        }
+        out.push(links[i].target.clone())
+    }
+    out
+}
+
+priv fn draw_header(state: UiState, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD)
+        color: .Some(t.text)
+    })
+    let root_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(t.muted)
+    })
+    let (ok, fail, suspect, unaccepted, provisional) = status_counts(state.report.notes)
+    v.row("header_top", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.text("title", "Decided", title_st)
+        let mode_text = decided.BuildMode.as_str(state.config.mode)
+        let mode_tone: ui.kit.BadgeTone = if state.config.mode == decided.BuildMode.Release {
+            .Warn
+        } else {
+            .Neutral
+        }
+        ui.kit.badge(mut v, "mode", mode_text, mode_tone, .Dark)
+        v.text_box("root", "root ${state.config.root}", .Fill, .Hug, root_st)
+        ui.kit.button(mut v, "reload", "Reload", ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .Reload)
+        let accept_spec = ui.kit.ButtonStyle {
+            kind: .Primary
+            disabled: state.report.notes.len() == 0u64
+        }
+        ui.kit.button(mut v, "accept", "Accept", accept_spec, .Dark, .Accept)
+        ui.kit.button(mut v, "quit", "Quit", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .Quit)
+    }
+    v.row("summary", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        ui.kit.badge(mut v, "summary_ok", "OK ${ok}", .Ok, .Dark)
+        ui.kit.badge(mut v, "summary_fail", "FAIL ${fail}", .Danger, .Dark)
+        ui.kit.badge(mut v, "summary_suspect", "SUSPECT ${suspect}", .Warn, .Dark)
+        ui.kit.badge(mut v, "summary_unaccepted", "UNACCEPTED ${unaccepted}", .Neutral, .Dark)
+        ui.kit.badge(mut v, "summary_provisional", "PROVISIONAL ${provisional}", .Accent, .Dark)
+    }
+}
+
+priv fn draw_notes(state: UiState, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let n = state.report.notes.len()
+    let sel = state.selected
+    let panel_st = v.style(ui.Style {
+        bg: .Some(t.surface)
+        radius: 10.0
+        corners: .Rounded
+        border_w: 1.0
+        border: .Some(t.border)
+        pad: ui.Insets.all(14.0)
+        clip_children: true
+    })
+    let heading_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+        color: .Some(t.text)
+    })
+    let count_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(t.muted)
+    })
+    let muted_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        color: .Some(t.muted)
+    })
+    let id_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        color: .Some(t.text)
+    })
+    let row_st = v.style(ui.Style {
+        radius: 8.0
+        corners: .Rounded
+        bg: .Some(t.bg)
+        hover_bg: .Some(t.surface)
+        pressed_bg: .Some(ui.Color.over_srgb(t.surface, t.accent, 0.16))
+        pad: ui.Insets.xy(8.0, 6.0)
+    })
+    let row_sel_st = v.style(ui.Style {
+        radius: 8.0
+        corners: .Rounded
+        bg: .Some(ui.Color.over_srgb(t.surface, t.accent, 0.18))
+        hover_bg: .Some(ui.Color.over_srgb(t.surface, t.accent, 0.24))
+        pressed_bg: .Some(ui.Color.over_srgb(t.surface, t.accent, 0.28))
+        pad: ui.Insets.xy(8.0, 6.0)
+    })
+    v.col("notes_panel", ui.Box { w: .Fixed(300.0), h: .Fill, gap: 10.0, style: panel_st }) { mut v =>
+        v.row("notes_head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text("notes_title", "Notes", heading_st)
+            v.space()
+            v.text("notes_count", "${n}", count_st)
+        }
+        v.scroll("notes_scroll", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+            if n == 0u64 {
+                v.text_box("empty", "No notes found", .Fill, .Hug, muted_st)
+            } else {
+                for i in 0..n {
+                    let id = state.report.notes[i].note_id.clone()
+                    let status = state.report.notes[i].status
+                    let row_style = if i == sel { row_sel_st } else { row_st }
+                    v.row_ix(i, ui.Box { h: .Fixed(34.0), gap: 8.0, align: .Center, style: row_style }) { mut v =>
+                        v.on_click(.Select(i))
+                        ui.kit.badge(mut v, "status", decided.Status.as_str(status), status_tone(status), .Dark)
+                        v.text_box("id", id.clone(), .Fill, .Hug, id_st)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_note_detail(state: UiState, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let note = state.report.notes[state.selected].clone()
+    let note_id = note.note_id.clone()
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
+        color: .Some(t.text)
+    })
+    let heading_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        color: .Some(t.muted)
+    })
+    let prose_heading_st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+        color: .Some(t.text)
+    })
+    let body_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        color: .Some(t.text)
+    })
+    let detail_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(t.muted)
+    })
+    let link_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        color: .Some(t.muted)
+    })
+    let muted_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        color: .Some(t.muted)
+    })
+    v.row("detail_head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        v.text("detail_title", note_id.clone(), title_st)
+        ui.kit.badge(mut v, "detail_status", decided.Status.as_str(note.status), status_tone(note.status), .Dark)
+    }
+    match state.wiki.get(note_id.clone()) {
+        .Some(found) => {
+            let rests = link_targets(found.justifications.clone())
+            if rests.len() > 0u64 {
+                v.text_box("rests", "Rests on: $rests", .Fill, .Hug, link_st)
+            }
+            let related = link_targets(found.mentions.clone())
+            if related.len() > 0u64 {
+                v.text_box("mentions", "Mentions: $related", .Fill, .Hug, link_st)
+            }
+            ui.kit.divider_h(mut v, "source_div", .Dark)
+            let lines = split_lines(found.source.clone())
+            for j in 0..lines.len() {
+                let line = lines[j].clone()
+                v.col_ix(j, ui.Box { gap: 0.0 }) { mut v =>
+                    if line.len() == 0u64 {
+                        v.spacer("blank", .Fill, .Fixed(4.0))
+                    } else if line.starts_with("# ") {
+                        v.text_box("line", line[2..line.len()].clone(), .Fill, .Hug, prose_heading_st)
+                    } else {
+                        v.text_box("line", line, .Fill, .Hug, body_st)
+                    }
+                }
+            }
+        },
+        .None => {
+            v.text_box("no_source", "No note source available.", .Fill, .Hug, muted_st)
+        },
+    }
+    let has_results = note.queries.len() > 0u64 || note.proofs.len() > 0u64
+    ui.kit.divider_h(mut v, "results_div", .Dark)
+    if !has_results {
+        v.text_box("no_results", "No checks or proofs recorded.", .Fill, .Hug, muted_st)
+    } else {
+        v.text("results_heading", "Results", heading_st)
+        if note.queries.len() > 0u64 {
+            v.text("checks_heading", "SQL checks", heading_st)
+            for qi in 0..note.queries.len() {
+                let q = note.queries[qi].clone()
+                v.col_ix(qi, ui.Box { gap: 2.0 }) { mut v =>
+                    v.row("query_head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        ui.kit.badge(mut v, "query_status", q.status.clone(), query_tone(q.status.clone()), .Dark)
+                        v.text_box("query_name", "${q.kind} ${q.name}", .Fill, .Hug, body_st)
+                    }
+                    if q.detail is .Some(detail) {
+                        if detail.len() > 0u64 {
+                            v.text_box("query_detail", detail.clone(), .Fill, .Hug, detail_st)
+                        }
+                    }
+                }
+            }
+        }
+        if note.proofs.len() > 0u64 {
+            v.text("proofs_heading", "Proofs", heading_st)
+            for pi in 0..note.proofs.len() {
+                let p = note.proofs[pi].clone()
+                v.col_ix(pi, ui.Box { gap: 2.0 }) { mut v =>
+                    v.row("proof_head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        ui.kit.badge(mut v, "proof_result", decided.ProofResult.as_str(p.result), proof_tone(p.result), .Dark)
+                        v.text_box("proof_name", "proof ${p.name}", .Fill, .Hug, body_st)
+                    }
+                    if p.detail is .Some(detail) {
+                        if detail.len() > 0u64 {
+                            v.text_box("proof_detail", detail.clone(), .Fill, .Hug, detail_st)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_detail(state: UiState, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let panel_st = v.style(ui.Style {
+        bg: .Some(t.surface)
+        radius: 10.0
+        corners: .Rounded
+        border_w: 1.0
+        border: .Some(t.border)
+        pad: ui.Insets.all(14.0)
+        clip_children: true
+    })
+    let heading_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+        color: .Some(t.text)
+    })
+    let empty_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        color: .Some(t.muted)
+    })
+    let error_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        color: .Some(t.accent)
+    })
+    v.col("detail_panel", ui.Box { h: .Fill, gap: 10.0, style: panel_st }) { mut v =>
+        v.text("detail_heading", "Detail", heading_st)
+        v.scroll("detail_scroll", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            let n = state.report.notes.len()
+            if n == 0u64 || state.selected >= n {
+                if state.message.len() > 0u64 {
+                    v.text_box("empty_detail", state.message.clone(), .Fill, .Hug, error_st)
+                } else {
+                    v.text_box("empty_detail", "No note selected", .Fill, .Hug, empty_st)
+                }
+            } else {
+                draw_note_detail(state, mut v)
+            }
+        }
+    }
+}
+
+priv fn draw_footer(state: UiState, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let footer_st = v.style(ui.Style {
+        bg: .Some(t.surface)
+        border_w: 1.0
+        border: .Some(t.border)
+        pad: ui.Insets.xy(20.0, 10.0)
+    })
+    let message_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+        color: .Some(t.text)
+    })
+    let hint_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        color: .Some(t.muted)
+    })
+    let error_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+        color: .Some(t.accent)
+    })
+    let muted_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+        color: .Some(t.subtle)
+    })
+    let is_error = state.message.starts_with("accept error")
+        || state.message.starts_with("check error")
+        || state.message.starts_with("wiki error")
+    let left_style = if is_error {
+        error_st
+    } else if state.message.len() > 0u64 {
+        message_st
+    } else {
+        hint_st
+    }
+    let left = if state.message.len() > 0u64 {
+        state.message.clone()
+    } else {
+        "Select a note. Accept writes the lock for the selected decision."
+    }
+    let right = if state.report.run_timestamp.len() > 0u64 {
+        "run ${state.report.run_timestamp}"
+    } else {
+        ""
+    }
+    v.row("status", ui.Box { gap: 12.0, align: .Center, style: footer_st }) { mut v =>
+        v.text_box("message", left, .Fill, .Hug, left_style)
+        if right.len() > 0u64 {
+            v.text("run", right, muted_st)
+        }
+    }
+}
+
+pub fn draw(state: UiState, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root_st = v.style(ui.Style { bg: .Some(t.bg) })
+    let header_st = v.style(ui.Style {
+        bg: .Some(t.surface)
+        border_w: 1.0
+        border: .Some(t.border)
+        pad: ui.Insets.xy(20.0, 14.0)
+    })
+    let main_st = v.style(ui.Style { pad: ui.Insets.all(14.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 0.0, style: root_st }) { mut v =>
+        v.col("header", ui.Box { gap: 10.0, style: header_st }) { mut v =>
+            draw_header(state, mut v)
+        }
+        v.row("main", ui.Box { h: .Fill, gap: 12.0, style: main_st }) { mut v =>
+            draw_notes(state, mut v)
+            draw_detail(state, mut v)
+        }
+        v.col("footer", ui.Box { gap: 0.0 }) { mut v =>
+            draw_footer(state, mut v)
+        }
+    }
+}
+
+pub fn update(
+    mut state: UiState,
+    move msg: Msg,
+    move cmds: ui.Cmds<Msg>,
+) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    match move msg {
+        .Select(index) => {
+            state.selected = clamp_selection(index, state.report.notes.len())
+        },
+        .Reload => {
+            let keep = state.selected
+            let fresh = load_state(state.config.clone())
+            let fresh_message = fresh.message.clone()
+            let count = fresh.report.notes.len()
+            state.report = fresh.report
+            state.wiki = fresh.wiki
+            state.selected = clamp_selection(keep, count)
+            state.message = if fresh_message.len() > 0u64 { fresh_message } else { "reloaded" }
+        },
+        .Accept => {
+            let n = state.report.notes.len()
+            if n == 0u64 || state.selected >= n {
+                state.message = "no note selected"
+            } else {
+                let note_id = state.report.notes[state.selected].note_id.clone()
+                let options = decided.AcceptOptions {
+                    note_id: note_id.clone(),
+                    wiki_dir: state.config.wiki_dir.clone(),
+                    lock_file: state.config.lock_file.clone(),
+                    root: state.config.root.clone(),
+                    scan_root: state.config.scan_root.clone(),
+                    as_of: .None,
+                    accepted_by: .Some("decided-ui"),
+                }
+                match try { decided.accept(options)? } {
+                    .Ok(accepted) => {
+                        let hash = accepted.lock.hash.clone()
+                        let prefix = if hash.len() > 15u64 {
+                            hash[0..15u64].clone()
+                        } else {
+                            hash.clone()
+                        }
+                        let done = "accepted ${note_id} $prefix"
+                        let keep = state.selected
+                        let fresh = load_state(state.config.clone())
+                        let fresh_message = fresh.message.clone()
+                        let count = fresh.report.notes.len()
+                        state.report = fresh.report
+                        state.wiki = fresh.wiki
+                        state.selected = clamp_selection(keep, count)
+                        state.message = if fresh_message.len() > 0u64 {
+                            fresh_message
+                        } else {
+                            done
+                        }
+                    },
+                    .Err(e) => {
+                        state.message = "accept error: ${decided.Error.describe(e)}"
+                    },
+                }
+            }
+        },
+        .Quit => {
+            cmds.quit()
+        },
+    }
+    move cmds
+}
+
+priv fn prepare_config(raw: Vec<str>) -> Result<AppConfig, u8> needs { std.sys.Stdio } {
+    match parse_args(raw) {
+        .Ok(CliAction.Help) => {
+            match try { std.sys.Stdio.write_out(usage())? } {
+                .Ok(_) => {},
+                .Err(_) => {},
+            }
+            Result.Err(0)
+        },
+        .Ok(CliAction.Version) => {
+            match try { std.sys.Stdio.write_out("decided-ui ${VERSION}\n")? } {
+                .Ok(_) => {},
+                .Err(_) => {},
+            }
+            Result.Err(0)
+        },
+        .Ok(CliAction.Run(cfg)) => Result.Ok(cfg),
+        .Err(message) => {
+            std.sys.Stdio.eprintln("decided-ui: $message")
+            match try { std.sys.Stdio.write_err_bytes(usage())? } {
+                .Ok(_) => {},
+                .Err(_) => {},
+            }
+            Result.Err(2)
+        },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        match prepare_config(std.os.args()) {
+            .Ok(config) => {
+                let state = load_state(config)
+                ui.run(
+                    "Decided",
+                    960.0,
+                    640.0,
+                    move state,
+                    { s, mut v => draw(s, mut v) },
+                    { mut s, move msg, move cmds => update(mut s, msg, move cmds) },
+                )
+            },
+            .Err(code) => code,
+        }
+    }
+}

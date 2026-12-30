@@ -1,0 +1,124 @@
+namespace decided_cli
+
+test "normalizes --flag=value into two tokens" {
+    let args = cli_normalize_args(["--root=examples/x", "--json"])
+    assert args.len() == 3
+    assert args[0] == "--root"
+    assert args[1] == "examples/x"
+    assert args[2] == "--json"
+}
+
+test "parses check options in any order" {
+    let args = cli_normalize_args([
+        "--release",
+        "--wiki-dir",
+        "notes",
+        "--json",
+        "--root=examples/x",
+        "--as-of",
+        "2100-01-01T00:00:00Z",
+        "--scan",
+        "src",
+        "--sources",
+        "db/sources.sql",
+        "--ledger",
+        "out/ledger.jsonl",
+        "--lock-file",
+        "out/locks.json",
+    ])
+    let parsed = cli_parse_check(args)
+    match parsed {
+        .Ok(value) => {
+            assert value.root == "examples/x"
+            assert value.wiki_dir == "notes"
+            assert value.sources == "db/sources.sql"
+            assert value.ledger == "out/ledger.jsonl"
+            assert value.lock_file == "out/locks.json"
+            assert value.scan_root == "src"
+            assert value.as_of == .Some("2100-01-01T00:00:00Z")
+            assert value.mode == decided.BuildMode.Release
+            assert value.json
+        },
+        .Err(_) => { assert false },
+    }
+}
+
+test "check defaults are draft with empty as_of" {
+    let parsed = cli_parse_check([])
+    match parsed {
+        .Ok(value) => {
+            assert value.root == "."
+            assert value.wiki_dir == "wiki"
+            assert value.sources == "sources.sql"
+            assert value.ledger == "plans/decided-mvp/build/ledger.jsonl"
+            assert value.lock_file == ""
+            assert value.scan_root == ""
+            assert value.as_of is .None
+            assert value.mode == decided.BuildMode.Draft
+            assert !value.json
+        },
+        .Err(_) => { assert false },
+    }
+}
+
+test "rejects unknown, missing, or conflicting check options" {
+    assert cli_parse_check(["--nope"]).is_err()
+    assert cli_parse_check(["--root"]).is_err()
+    assert cli_parse_check(["--draft", "--release"]).is_err()
+    assert cli_parse_check(["extra"]).is_err()
+}
+
+test "parses accept note id and options" {
+    let parsed = cli_parse_accept([
+        "--accepted-by",
+        "ana",
+        "imu_cutoff",
+        "--sources",
+        "sources.sql",
+        "--json",
+        "--root",
+        "examples/x",
+    ])
+    match parsed {
+        .Ok(value) => {
+            assert value.note_id == "imu_cutoff"
+            assert value.accepted_by == .Some("ana")
+            assert value.root == "examples/x"
+            assert value.json
+        },
+        .Err(_) => { assert false },
+    }
+    assert cli_parse_accept(["--json"]).is_err()
+    assert cli_parse_accept(["a", "b"]).is_err()
+    assert cli_parse_accept(["--nope"]).is_err()
+}
+
+test "parses manifest and graph options" {
+    let args = cli_normalize_args([
+        "--output=out/m.json",
+        "--root",
+        "ex",
+        "--sources",
+        "s.sql",
+        "--scan",
+        "src",
+        "--artifact-root",
+        "build",
+        "--wiki-dir",
+        "notes",
+    ])
+    let parsed = cli_parse_artifact(args, "manifest")
+    match parsed {
+        .Ok(value) => {
+            assert value.root == "ex"
+            assert value.wiki_dir == "notes"
+            assert value.scan_root == "src"
+            assert value.output == "out/m.json"
+            assert value.artifact_root == "build"
+        },
+        .Err(_) => { assert false },
+    }
+    assert cli_parse_artifact(["--nope"], "graph").is_err()
+    assert cli_parse_artifact(["extra"], "graph").is_err()
+    assert cli_parse_artifact(["--output"], "graph").is_err()
+}

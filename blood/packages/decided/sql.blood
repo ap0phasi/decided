@@ -1,0 +1,296 @@
+namespace decided
+
+@derive(Show, Eq)
+pub enum QueryOutcome {
+    Pass,
+    Fail { detail: str },
+}
+
+@derive(Show, Eq)
+pub enum ReadyOutcome {
+    Ready { row_count: u64 },
+    Waiting,
+    Error { detail: str },
+}
+
+priv struct QpAsOfSuffix {
+    end: u64,
+    modifier: Option<str>,
+}
+
+priv fn qp_is_ident_start(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+priv fn qp_is_ident_continue(b: u8) -> bool {
+    qp_is_ident_start(b) || (b >= 48 && b <= 57)
+}
+
+priv fn qp_is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+priv fn qp_skip_ws(s: str, pos: u64) -> u64 {
+    let i = pos
+    let n = s.len()
+    while i < n && qp_is_ws(s.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+priv fn qp_skip_quoted(s: str, start: u64, quote: u8) -> u64 {
+    let n = s.len()
+    let i = start + 1
+    while i < n {
+        if s.byte(i) == quote {
+            if i + 1 < n && s.byte(i + 1) == quote {
+                i += 2
+            } else {
+                return i + 1
+            }
+        } else {
+            i += 1
+        }
+    }
+    n
+}
+
+priv fn qp_skip_bracket(s: str, start: u64) -> u64 {
+    let n = s.len()
+    let i = start + 1
+    while i < n {
+        if s.byte(i) == 93 {
+            if i + 1 < n && s.byte(i + 1) == 93 {
+                i += 2
+            } else {
+                return i + 1
+            }
+        } else {
+            i += 1
+        }
+    }
+    n
+}
+
+priv fn qp_match_as_of_suffix(s: str, pos: u64) -> QpAsOfSuffix {
+    let n = s.len()
+    let after_ws = qp_skip_ws(s, pos)
+    let cast_end = pos
+    let found_cast = false
+    if after_ws + 1 < n && s.byte(after_ws) == 58 && s.byte(after_ws + 1) == 58 {
+        let name_start = qp_skip_ws(s, after_ws + 2)
+        let keyword = "timestamp"
+        let klen = keyword.len()
+        if name_start + klen <= n
+            && std.text.ascii_lower_str(s[name_start..name_start + klen].clone()) == keyword
+            && (name_start + klen == n || !qp_is_ident_continue(s.byte(name_start + klen)))
+        {
+            cast_end = name_start + klen
+            found_cast = true
+        }
+    }
+    let ws_end = qp_skip_ws(s, cast_end)
+    if ws_end > cast_end && ws_end < n && s.byte(ws_end) == 45 {
+        let interval_start = qp_skip_ws(s, ws_end + 1)
+        let keyword = "interval"
+        let klen = keyword.len()
+        if interval_start + klen <= n
+            && std.text.ascii_lower_str(s[interval_start..interval_start + klen].clone()) == keyword
+            && (interval_start + klen == n || !qp_is_ident_continue(s.byte(interval_start + klen)))
+        {
+            let num_start = qp_skip_ws(s, interval_start + klen)
+            let num_end = num_start
+            while num_end < n && s.byte(num_end) >= 48 && s.byte(num_end) <= 57 {
+                num_end += 1
+            }
+            if num_end > num_start {
+                let number_text = s[num_start..num_end].clone()
+                let unit_start = qp_skip_ws(s, num_end)
+                if unit_start > num_end {
+                    let unit_end = unit_start
+                    while unit_end < n && qp_is_ident_continue(s.byte(unit_end)) {
+                        unit_end += 1
+                    }
+                    if unit_end > unit_start {
+                        let unit_lower = std.text.ascii_lower_str(s[unit_start..unit_end].clone())
+                        let unit_suffix: Option<str> = if unit_lower == "day" || unit_lower == "days" {
+                            .Some("days")
+                        } else if unit_lower == "hour" || unit_lower == "hours" {
+                            .Some("hours")
+                        } else if unit_lower == "minute" || unit_lower == "minutes" {
+                            .Some("minutes")
+                        } else {
+                            .None
+                        }
+                        if unit_suffix is .Some(suffix) {
+                            let modifier = "-"
+                            modifier.push(number_text)
+                            modifier.push(" ")
+                            modifier.push(suffix.clone())
+                            return QpAsOfSuffix { end: unit_end, modifier: .Some(modifier) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if found_cast {
+        return QpAsOfSuffix { end: cast_end, modifier: .None }
+    }
+    QpAsOfSuffix { end: pos, modifier: .None }
+}
+
+priv fn qp_scalar_to_val(value: ScalarValue) -> Result<sql.Val, str> {
+    match value {
+        .Null => Result.Ok(sql.null()),
+        .Bool { value } => Result.Ok(sql.bool(value)),
+        .Int { value } => Result.Ok(sql.int(value)),
+        .Float { value } => {
+            if value != value {
+                return Result.Err("non-finite floating-point query parameter")
+            }
+            Result.Ok(sql.real(value))
+        },
+        .Text { value } => Result.Ok(sql.text(value.clone())),
+    }
+}
+
+pub fn substitute_sql(
+    sql_text: str,
+    values: Map<str, ScalarValue>,
+    as_of: str,
+) -> Result<(str, Vec<sql.Val>), str> {
+    let trimmed = sql_text.trim()
+    let end = trimmed.len()
+    if end > 0 && trimmed.byte(end - 1) == 59 {
+        end -= 1
+    }
+    let input = trimmed[0..end].trim()
+    let out = ""
+    let params: Vec<sql.Val> = []
+    let n = input.len()
+    let i: u64 = 0
+    let copied_from: u64 = 0
+    while i < n {
+        let b = input.byte(i)
+        if b == 39 || b == 34 || b == 96 {
+            i = qp_skip_quoted(input, i, b)
+        } else if b == 91 {
+            i = qp_skip_bracket(input, i)
+        } else if b == 45 && i + 1 < n && input.byte(i + 1) == 45 {
+            i += 2
+            while i < n && input.byte(i) != 10 {
+                i += 1
+            }
+        } else if b == 47 && i + 1 < n && input.byte(i + 1) == 42 {
+            i += 2
+            while i + 1 < n && !(input.byte(i) == 42 && input.byte(i + 1) == 47) {
+                i += 1
+            }
+            if i + 1 < n {
+                i += 2
+            } else {
+                i = n
+            }
+        } else if b == 36 && i + 1 < n && qp_is_ident_start(input.byte(i + 1)) {
+            let name_start = i + 1
+            let name_end = name_start + 1
+            while name_end < n && qp_is_ident_continue(input.byte(name_end)) {
+                name_end += 1
+            }
+            let name = input[name_start..name_end].clone()
+            out.push(input[copied_from..i])
+            if name == "as_of" {
+                let suffix = qp_match_as_of_suffix(input, name_end)
+                params.push(sql.text(as_of))
+                if suffix.modifier is .Some(modifier) {
+                    out.push("datetime(?, '")
+                    out.push(modifier.clone())
+                    out.push("')")
+                } else {
+                    out.push("?")
+                }
+                copied_from = suffix.end
+                i = suffix.end
+            } else {
+                let value_opt = values.get_cloned_str(name)
+                if value_opt is .None {
+                    return Result.Err("unknown or missing query parameter `$name`")
+                }
+                let value = value_opt ?? ScalarValue.Null
+                let converted = qp_scalar_to_val(value)
+                match converted {
+                    .Ok(param) => params.push(param),
+                    .Err(message) => return Result.Err(message),
+                }
+                out.push("?")
+                copied_from = name_end
+                i = name_end
+            }
+        } else {
+            i += 1
+        }
+    }
+    out.push(input[copied_from..n])
+    Result.Ok((out, params))
+}
+
+priv fn qp_wrap_query(prepared: str) -> str {
+    let wrapped = "SELECT COUNT(*) FROM (\n"
+    wrapped.push(prepared)
+    wrapped.push("\n)")
+    wrapped
+}
+
+pub fn execute_check(
+    sql_text: str,
+    values: Map<str, ScalarValue>,
+    as_of: str,
+) -> QueryOutcome needs { sql.Db } {
+    let substituted = substitute_sql(sql_text, values, as_of)
+    match substituted {
+        .Err(message) => QueryOutcome.Fail { detail: "query error: $message" },
+        .Ok(pair) => {
+            let (prepared, params) = pair
+            let wrapped = qp_wrap_query(prepared)
+            let result = try sql.scalar<i64>(wrapped, params.view_of())
+            match result {
+                .Ok(count) => {
+                    if count == 0 {
+                        QueryOutcome.Pass
+                    } else {
+                        QueryOutcome.Fail { detail: "query returned $count row(s)" }
+                    }
+                },
+                .Err(e) => QueryOutcome.Fail { detail: "query error: ${std.text.show(e)}" },
+            }
+        },
+    }
+}
+
+pub fn execute_ready(
+    sql_text: str,
+    values: Map<str, ScalarValue>,
+    as_of: str,
+) -> ReadyOutcome needs { sql.Db } {
+    let substituted = substitute_sql(sql_text, values, as_of)
+    match substituted {
+        .Err(message) => ReadyOutcome.Error { detail: "query error: $message" },
+        .Ok(pair) => {
+            let (prepared, params) = pair
+            let wrapped = qp_wrap_query(prepared)
+            let result = try sql.scalar<i64>(wrapped, params.view_of())
+            match result {
+                .Ok(count) => {
+                    if count > 0 {
+                        ReadyOutcome.Ready { row_count: count.to_u64() }
+                    } else {
+                        ReadyOutcome.Waiting
+                    }
+                },
+                .Err(e) => ReadyOutcome.Error { detail: "query error: ${std.text.show(e)}" },
+            }
+        },
+    }
+}

@@ -1,0 +1,165 @@
+namespace decided
+
+pub const DEFAULT_LEDGER_FILE: str = "plans/decided-mvp/build/ledger.jsonl"
+
+@derive(Show, Eq)
+pub struct LedgerRow {
+    pub run_timestamp: str,
+    pub run_id: str,
+    pub note_id: str,
+    pub check_id: str,
+    pub query_kind: str,
+    pub result_status: str,
+    pub detail: Option<str>,
+    pub decision_status: Option<str>,
+    pub git_commit: str,
+    pub data_snapshot: str,
+}
+
+priv fn ldg_object_field(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    match value {
+        .Object { keys, values } => {
+            let count = std.num.min(keys.len(), values.len())
+            for i in 0..count {
+                if keys[i] == key {
+                    return .Some(values[i].clone())
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn ldg_required_str(value: std.json.Value, key: str) -> str fails { Error } {
+    let found = ldg_object_field(value, key)
+    if found is .Some(field) {
+        match field {
+            .Str { value: text } => return text.clone(),
+            _ => fail Error.Invalid { message: "ledger field `$key` must be a string" },
+        }
+    }
+    fail Error.Invalid { message: "ledger row is missing string field `$key`" }
+}
+
+priv fn ldg_optional_str(value: std.json.Value, key: str) -> Option<str> fails { Error } {
+    let found = ldg_object_field(value, key)
+    if found is .Some(field) {
+        match field {
+            .Null => return .None,
+            .Str { value: text } => return .Some(text.clone()),
+            _ => fail Error.Invalid { message: "ledger field `$key` must be a string or null" },
+        }
+    }
+    .None
+}
+
+priv fn ldg_row_to_json(row: LedgerRow) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("run_timestamp", std.json.Value.Str { value: row.run_timestamp.clone() })
+    obj.push("run_id", std.json.Value.Str { value: row.run_id.clone() })
+    obj.push("note_id", std.json.Value.Str { value: row.note_id.clone() })
+    obj.push("check_id", std.json.Value.Str { value: row.check_id.clone() })
+    obj.push("query_kind", std.json.Value.Str { value: row.query_kind.clone() })
+    obj.push("result_status", std.json.Value.Str { value: row.result_status.clone() })
+    if row.detail is .Some(detail) {
+        obj.push("detail", std.json.Value.Str { value: detail.clone() })
+    } else {
+        obj.push("detail", std.json.Value.Null)
+    }
+    if row.decision_status is .Some(status) {
+        obj.push("decision_status", std.json.Value.Str { value: status.clone() })
+    } else {
+        obj.push("decision_status", std.json.Value.Null)
+    }
+    obj.push("git_commit", std.json.Value.Str { value: row.git_commit.clone() })
+    obj.push("data_snapshot", std.json.Value.Str { value: row.data_snapshot.clone() })
+    obj.finish()
+}
+
+pub fn append_ledger(path: str, rows: Vec<LedgerRow>) needs { std.sys.Fs } fails { Error } {
+    if rows.len() == 0 {
+        return
+    }
+    let parent_opt = std.path.parent_view(path)
+    if parent_opt is .Some(parent_view) {
+        let parent = parent_view.to_owned()
+        if parent.len() > 0 && parent != "." {
+            try {
+                std.sys.Fs.make_dir_all(parent)?
+            } catch {
+                std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to create ledger directory ($kind)" },
+            }
+        }
+    }
+    let present = try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to check ledger file ($kind)" },
+    }
+    let out = ""
+    if present {
+        let existing = try { std.sys.Fs.read_text(path)? } catch {
+            std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to read ledger file ($kind)" },
+            _ => fail Error.Invalid { message: "ledger file is not valid UTF-8" },
+        }
+        out.push(existing)
+        if out.len() > 0 && !out.ends_with("\n") {
+            out.push("\n")
+        }
+    }
+    for row in rows {
+        let line = ldg_row_to_json(row).encode()
+        out.push(line)
+        out.push("\n")
+    }
+    try {
+        std.sys.write_text(path, out)?
+    } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to write ledger file ($kind)" },
+    }
+}
+
+pub fn read_ledger(path: str) -> Vec<LedgerRow> needs { std.sys.Fs } fails { Error } {
+    let present = try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to check ledger file ($kind)" },
+    }
+    if !present {
+        return []
+    }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to read ledger file ($kind)" },
+        _ => fail Error.Invalid { message: "ledger file is not valid UTF-8" },
+    }
+    let rows: Vec<LedgerRow> = []
+    let lines = text.lines()
+    let line_no: u64 = 0
+    for line in lines {
+        line_no += 1
+        let trimmed = line.trim()
+        if trimmed.len() == 0 {
+            continue
+        }
+        let parsed_result = try std.json.Value.parse(trimmed)
+        let parsed = match parsed_result {
+            .Ok(value) => value,
+            .Err(_) => fail Error.Invalid { message: "malformed ledger line $line_no" },
+        }
+        match parsed {
+            .Object { .. } => {},
+            _ => fail Error.Invalid { message: "ledger line $line_no must be a JSON object" },
+        }
+        let row = LedgerRow {
+            run_timestamp: ldg_required_str(parsed, "run_timestamp")?,
+            run_id: ldg_required_str(parsed, "run_id")?,
+            note_id: ldg_required_str(parsed, "note_id")?,
+            check_id: ldg_required_str(parsed, "check_id")?,
+            query_kind: ldg_required_str(parsed, "query_kind")?,
+            result_status: ldg_required_str(parsed, "result_status")?,
+            detail: ldg_optional_str(parsed, "detail")?,
+            decision_status: ldg_optional_str(parsed, "decision_status")?,
+            git_commit: ldg_required_str(parsed, "git_commit")?,
+            data_snapshot: ldg_required_str(parsed, "data_snapshot")?,
+        }
+        rows.push(row)
+    }
+    rows
+}

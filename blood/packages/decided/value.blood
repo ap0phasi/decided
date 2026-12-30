@@ -1,0 +1,54 @@
+namespace decided
+
+@derive(Show, Eq)
+pub struct Decided<T> {
+    pub value: T,
+}
+
+pub fn Decided.new<T>(move value: T) -> Decided<T> {
+    Decided { value }
+}
+
+pub fn Decided.from_value<T>(move value: T) -> Decided<T> {
+    Decided.new(move value)
+}
+
+pub fn Decided.into_value<T>(move d: Decided<T>) -> T {
+    d.value
+}
+
+@derive(Show, Eq)
+pub struct Open<T> {
+    pub value: T,
+}
+
+pub fn Open.new<T>(move value: T) -> Open<T> {
+    Open { value }
+}
+
+pub fn Open.assume<T>(move value: T) -> Open<T> {
+    Open.new(move value)
+}
+
+pub fn Open.into_value<T>(move o: Open<T>) -> T {
+    o.value
+}
+
+pub fn Open.decide<T>(move o: Open<T>) -> Decided<T> {
+    Decided.new(move o.value)
+}
+
+pub fn decided<T>(id: str, move value: T) -> Decided<T> {
+    let _ = id
+    Decided.new(move value)
+}
+
+pub fn open<T>(id: str, move value: T) -> Open<T> {
+    let _ = id
+    Open.new(move value)
+}
+
+pub fn derive<T>(id: str, move value: T) -> Decided<T> {
+    let _ = id
+    Decided.new(move value)
+}

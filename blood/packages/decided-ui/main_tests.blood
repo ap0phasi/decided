@@ -1,0 +1,262 @@
+namespace decided_ui
+
+priv fn write_signature(root: str, notes: Vec<str>) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.join(root, "wiki"))?
+    std.sys.write_text(std.path.join(root, "sources.sql"), "")?
+    for i in 0..notes.len() {
+        let name = "${notes[i]}.md"
+        std.sys.write_text(
+            std.path.join(root, std.path.join("wiki", name)),
+            "# ${notes[i]}\n\nOnly prose body for ${notes[i]}.\n",
+        )?
+    }
+}
+
+test "normalizes and parses options with worked-example defaults" {
+    let normalized = normalize_args(["--root=examples/blood/worked", "--release"])
+    assert normalized.len() == 3
+    assert normalized[0] == "--root"
+    assert normalized[1] == "examples/blood/worked"
+    assert normalized[2] == "--release"
+
+    let defaults = parse_args([])
+    match defaults {
+        .Ok(CliAction.Run(cfg)) => {
+            assert cfg.root == "."
+            assert cfg.wiki_dir == "examples/blood/worked/wiki"
+            assert cfg.sources == "examples/blood/worked/sources.sql"
+            assert cfg.scan_root == "examples/blood/worked"
+            assert cfg.lock_file == "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json"
+            assert cfg.ledger == "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl"
+            assert cfg.mode == decided.BuildMode.Draft
+        },
+        .Ok(CliAction.Help) => { assert false },
+        .Ok(CliAction.Version) => { assert false },
+        .Err(_) => { assert false },
+    }
+
+    let parsed = parse_args([
+        "--root=examples/x",
+        "--wiki-dir",
+        "notes",
+        "--sources=db/sources.sql",
+        "--scan",
+        "src",
+        "--ledger",
+        "out/ledger.jsonl",
+        "--lock-file=out/locks.json",
+        "--release",
+    ])
+    match parsed {
+        .Ok(CliAction.Run(cfg)) => {
+            assert cfg.root == "examples/x"
+            assert cfg.wiki_dir == "notes"
+            assert cfg.sources == "db/sources.sql"
+            assert cfg.scan_root == "src"
+            assert cfg.ledger == "out/ledger.jsonl"
+            assert cfg.lock_file == "out/locks.json"
+            assert cfg.mode == decided.BuildMode.Release
+        },
+        .Ok(CliAction.Help) => { assert false },
+        .Ok(CliAction.Version) => { assert false },
+        .Err(_) => { assert false },
+    }
+
+    match parse_args(["--root", "examples/x"]) {
+        .Ok(CliAction.Run(cfg)) => {
+            assert cfg.root == "examples/x"
+            assert cfg.wiki_dir == "wiki"
+            assert cfg.sources == "sources.sql"
+            assert cfg.scan_root == ""
+            assert cfg.lock_file == ""
+            assert cfg.ledger == ""
+            assert cfg.mode == decided.BuildMode.Draft
+        },
+        .Ok(CliAction.Help) => { assert false },
+        .Ok(CliAction.Version) => { assert false },
+        .Err(_) => { assert false },
+    }
+
+    match parse_args(["--help"]) {
+        .Ok(CliAction.Help) => {},
+        .Ok(CliAction.Run(cfg)) => { let _ = cfg; assert false },
+        .Ok(CliAction.Version) => { assert false },
+        .Err(_) => { assert false },
+    }
+    match parse_args(["-h"]) {
+        .Ok(CliAction.Help) => {},
+        .Ok(CliAction.Run(cfg)) => { let _ = cfg; assert false },
+        .Ok(CliAction.Version) => { assert false },
+        .Err(_) => { assert false },
+    }
+    match parse_args(["--version"]) {
+        .Ok(CliAction.Version) => {},
+        .Ok(CliAction.Help) => { assert false },
+        .Ok(CliAction.Run(cfg)) => { let _ = cfg; assert false },
+        .Err(_) => { assert false },
+    }
+    assert parse_args(["--nope"]).is_err()
+    assert parse_args(["--root"]).is_err()
+    assert parse_args(["--draft", "--release"]).is_err()
+    assert parse_args(["extra"]).is_err()
+}
+
+test "usage documents flags and explicit accept" {
+    let text = usage()
+    assert text.contains("--root")
+    assert text.contains("--wiki-dir")
+    assert text.contains("--sources")
+    assert text.contains("--scan")
+    assert text.contains("--lock-file")
+    assert text.contains("--ledger")
+    assert text.contains("--release")
+    assert text.contains("--draft")
+    assert text.contains("--help")
+    assert text.contains("--version")
+    assert text.contains("decided.accept")
+}
+
+test "selection clamps to valid note range" {
+    assert clamp_selection(0u64, 0u64) == 0u64
+    assert clamp_selection(5u64, 0u64) == 0u64
+    assert clamp_selection(0u64, 1u64) == 0u64
+    assert clamp_selection(3u64, 4u64) == 3u64
+    assert clamp_selection(9u64, 4u64) == 3u64
+}
+
+test "split_lines handles newlines, CRLF, and empty text" {
+    let empty = split_lines("")
+    assert empty.len() == 1u64
+    assert empty[0] == ""
+
+    let one = split_lines("alpha")
+    assert one.len() == 1u64
+    assert one[0] == "alpha"
+
+    let lines = split_lines("a\nb")
+    assert lines.len() == 2u64
+    assert lines[0] == "a"
+    assert lines[1] == "b"
+
+    let crlf = split_lines("a\r\n\r\nb\r\n")
+    assert crlf.len() == 3u64
+    assert crlf[0] == "a"
+    assert crlf[1] == ""
+    assert crlf[2] == "b"
+}
+
+test "loads notes from a temp fixture and draws headlessly" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-ui-draw")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let names: Vec<str> = ["only", "resting"]
+        write_signature(root.clone(), names)?
+
+        let config = AppConfig {
+            root: root.clone(),
+            wiki_dir: "wiki",
+            sources: "sources.sql",
+            scan_root: "",
+            lock_file: "",
+            ledger: "",
+            mode: decided.BuildMode.Draft,
+        }
+        let state = load_state(config)
+        assert state.message.len() == 0
+        assert state.report.notes.len() == 2
+        assert state.report.notes[0].note_id == "only"
+        assert state.report.notes[1].note_id == "resting"
+        assert state.selected == 0
+
+        let w = ui.Scene.open<Msg>(128, 960.0, 640.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw)
+        assert w.rect_of(ui.key("root").child("header").child("header_top").child("title")) is .Some(_)
+        assert w.rect_of(ui.key("root").child("main").child("notes_panel")) is .Some(_)
+        assert w.rect_of(ui.key("root").child("main").child("detail_panel")) is .Some(_)
+        assert w.rect_of(ui.key("root").child("footer").child("status").child("message")) is .Some(_)
+
+        let row_id = ui.key("root").child("main").child("notes_panel").child("notes_scroll").index(1u64)
+        w.input_with(
+            mut state,
+            .Activate { id: row_id },
+            { s, mut v => draw(s, mut v) },
+            { mut s, move msg, move cmds => update(mut s, msg, move cmds) },
+        )
+        assert state.selected == 1u64
+    }
+}
+
+test "accept action writes the lock and reloads status" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-ui-accept")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let names: Vec<str> = ["only"]
+        write_signature(root.clone(), names)?
+
+        let config = AppConfig {
+            root: root.clone(),
+            wiki_dir: "wiki",
+            sources: "sources.sql",
+            scan_root: "",
+            lock_file: "",
+            ledger: "",
+            mode: decided.BuildMode.Draft,
+        }
+        let state = load_state(config)
+        assert state.report.notes.len() == 1
+        assert state.report.notes[0].status == decided.Status.Unaccepted
+
+        let lock_path = std.path.join(root, "plans/decided-mvp/build/acceptance-locks.json")
+        assert !std.sys.Fs.exists(lock_path.clone())?
+
+        let _ = update(mut state, Msg.Accept, ui.Cmds.new<Msg>())
+        assert state.message.starts_with("accepted only sha256:")
+        assert state.report.notes[0].status == decided.Status.Ok
+        assert std.sys.Fs.exists(lock_path.clone())?
+
+        let lock_file = decided.load_lock_file(lock_path)?
+        match decided.LockFile.record(lock_file, "only") {
+            .Some(record) => {
+                assert record.metadata.accepted_by == .Some("decided-ui")
+            },
+            .None => { assert false },
+        }
+
+        let _ = update(mut state, Msg.Reload, ui.Cmds.new<Msg>())
+        assert state.message == "reloaded"
+        assert state.report.notes[0].status == decided.Status.Ok
+
+        let out = update(mut state, Msg.Quit, ui.Cmds.new<Msg>())
+        assert out.len() == 1u64
+    }
+}
+
+test "missing wiki reports an error and handles empty state" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-ui-error")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let config = AppConfig {
+            root: root.clone(),
+            wiki_dir: "wiki",
+            sources: "sources.sql",
+            scan_root: "",
+            lock_file: "",
+            ledger: "",
+            mode: decided.BuildMode.Draft,
+        }
+        let state = load_state(config)
+        assert state.message.starts_with("check error:")
+        assert state.report.notes.len() == 0
+        assert state.wiki.len() == 0
+
+        let _ = update(mut state, Msg.Select(4u64), ui.Cmds.new<Msg>())
+        assert state.selected == 0u64
+        let _ = update(mut state, Msg.Accept, ui.Cmds.new<Msg>())
+        assert state.message == "no note selected"
+    }
+}

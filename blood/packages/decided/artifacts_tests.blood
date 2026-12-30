@@ -1,0 +1,93 @@
+namespace decided
+
+test "manifest json lists entries and admissible ranges" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-artifacts-manifest")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.write_text(
+            std.path.join(root, "app.blood"),
+            r#"pub type Percent = f64 where self >= 0.0 && self <= 100.0
+let b = decided.decided("b", 2)
+let a = decided.decided("a", 1)
+let o = decided.open("o", "DropOldest")
+let d = decided.derive("d", a + b)
+"#,
+        )?
+        let scan = decided.scan_sources(root)?
+        let json = decided.manifest_json(scan)
+        assert json.ends_with("\n")
+        assert json.contains("\"schema\": \"decided.manifest.v1\"")
+        assert json.contains("\"id\": \"b\"")
+        assert json.contains("\"kind\": \"decided\"")
+        assert json.contains("\"value\": 2")
+        assert json.contains("\"unit\": null")
+        assert json.contains("\"id\": \"o\"")
+        assert json.contains("\"value\": \"DropOldest\"")
+        assert json.contains("\"id\": \"d\"")
+        assert json.contains("\"upstream\": [")
+        assert json.contains("\"admissible_ranges\": [")
+        assert json.contains("\"unit\": \"Percent\"")
+        let parsed = try std.json.Value.parse(json)
+        assert parsed.is_ok()
+    }
+}
+
+test "graph json lists nodes edges and proof obligations" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-artifacts-graph")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all(std.path.join(root, "wiki"))?
+        std.sys.write_text(
+            std.path.join(root, "app.blood"),
+            r#"let b = decided.decided("b", 2)
+let a = decided.decided("a", 1)
+let d = decided.derive("d", a + b)
+"#,
+        )?
+        std.sys.write_text(
+            std.path.join(root, "wiki/a.md"),
+            r#"A value. Rests on ![[b]]. Related: [[c]].
+
+```sql check=a-check
+SELECT $b AS x WHERE $b > 0
+```
+"#,
+        )?
+        std.sys.write_text(
+            std.path.join(root, "wiki/b.md"),
+            r#"B value.
+
+```proof check=b-holds
+component = crate::b
+harness = b_holds
+sources = src/b.blood
+command = cargo test b_holds
+```
+"#,
+        )?
+        std.sys.write_text(std.path.join(root, "wiki/c.md"), "C value.\n")?
+        std.sys.write_text(std.path.join(root, "wiki/d.md"), "D value.\n")?
+
+        let wiki = decided.load_wiki(std.path.join(root, "wiki"))?
+        let scan = decided.scan_sources(root)?
+        let json = decided.graph_json(wiki, scan)
+        assert json.ends_with("\n")
+        assert json.contains("\"schema\": \"decided.graph.v1\"")
+        assert json.contains("\"id\": \"a\"")
+        assert json.contains("\"id\": \"d\"")
+        assert json.contains("\"value_kind\": \"derive\"")
+        assert json.contains("\"check\": \"b-holds\"")
+        assert json.contains("\"kind\": \"justification\"")
+        assert json.contains("\"origin\": \"wiki\"")
+        assert json.contains("\"kind\": \"mention\"")
+        assert json.contains("\"kind\": \"prose substitution\"") == false
+        assert json.contains("\"kind\": \"SQL parameter\"")
+        assert json.contains("\"kind\": \"data_flow\"")
+        assert json.contains("\"origin\": \"code\"")
+        assert json.contains("\"file\": \"app.blood\"")
+        let parsed = try std.json.Value.parse(json)
+        assert parsed.is_ok()
+    }
+}

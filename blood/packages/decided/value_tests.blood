@@ -1,0 +1,17 @@
+namespace decided
+
+test "value constructors" {
+    let d: decided.Decided<f64> = decided.decided("imu_cutoff", 40.0)
+    assert d.value == 40.0
+    let d2 = decided.derive("derived", "expr")
+    assert d2.value == "expr"
+    let o = decided.open("contact_time", "assumed")
+    assert o.value == "assumed"
+    let closed = o.decide()
+    assert closed.value == "assumed"
+    assert d.into_value() == 40.0
+    let wrapped: decided.Decided<u64> = decided.Decided.new(7)
+    assert wrapped.value == 7
+    let open_value: decided.Open<u64> = decided.Open.assume(9)
+    assert open_value.decide().value == 9
+}

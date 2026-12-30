@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 //! Integration tests for the Beads synchronization runner and `wiki beads sync`.
 
 use std::collections::BTreeMap;

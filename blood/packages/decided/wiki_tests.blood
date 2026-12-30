@@ -1,0 +1,140 @@
+namespace decided
+
+test "note id validation" {
+    assert decided.validate_note_id("imu_cutoff")
+    assert decided.validate_note_id("_private")
+    assert decided.validate_note_id("A1_b2")
+    assert !decided.validate_note_id("")
+    assert !decided.validate_note_id("not-a-note")
+    assert !decided.validate_note_id("has space")
+    assert !decided.validate_note_id("../escape")
+    assert !decided.validate_note_id("has/slash")
+    assert !decided.validate_note_id("1leading")
+}
+
+test "parses links and substitutions" {
+    let note = decided.parse_note(
+        "imu_cutoff",
+        "I'd rather accept some noise than add lag, so {{imu_cutoff}}.\nRests on ![[imu_sample_rate]]. Related: [[overload_drop_oldest]].\n",
+    )?
+    assert note.justifications.len() == 1
+    assert note.justifications[0].target == "imu_sample_rate"
+    assert note.substitutions.len() == 1
+    assert note.substitutions[0].id == "imu_cutoff"
+    assert note.mentions.len() == 1
+    assert note.mentions[0].target == "overload_drop_oldest"
+    assert note.justifications[0].line == 2
+    assert note.justifications[0].column == 10
+    assert note.mentions[0].column == 41
+}
+
+test "rejects bad substitution and path-like link" {
+    let bad_sub = try decided.parse_note("a", "value {{crate::x}}\n")
+    assert bad_sub.is_err()
+    let sub_message = match bad_sub {
+        .Ok(_) => "",
+        .Err(e) => decided.Error.describe(e),
+    }
+    assert sub_message.contains("invalid prose substitution")
+    let bad_link = try decided.parse_note("a", "rests on ![[../secret]]\n")
+    assert bad_link.is_err()
+    let link_message = match bad_link {
+        .Ok(_) => "",
+        .Err(e) => decided.Error.describe(e),
+    }
+    assert link_message.contains("invalid justification link target")
+}
+
+test "rejects non-select and mutating sql" {
+    let update = try decided.parse_note("a", "```sql check=no-update\nUPDATE decisions SET value = 1\n```\n")
+    assert update.is_err()
+    let update_message = match update {
+        .Ok(_) => "",
+        .Err(e) => decided.Error.describe(e),
+    }
+    assert update_message.contains("read-only SELECT")
+    let into = try decided.parse_note("a", "```sql check=no-into\nSELECT 1 INTO out\n```\n")
+    assert into.is_err()
+    let external = try decided.parse_note("a", "```sql check=no-read\nSELECT * FROM read_csv('x.csv')\n```\n")
+    assert external.is_err()
+}
+
+test "parses sql parameters ignoring strings and comments" {
+    let note = decided.parse_note(
+        "imu_cutoff",
+        "```sql check=below-nyquist\n-- $$ignored\nSELECT '$$not_a_param', $$imu_cutoff::DOUBLE, $$as_of FROM t\nWHERE ts > $$as_of::TIMESTAMP\n```\n",
+    )?
+    assert note.sql_blocks.len() == 1
+    let block = note.sql_blocks[0]
+    assert block.name == "below-nyquist"
+    assert block.kind == decided.SqlBlockKind.Check
+    assert block.parameters.len() == 3
+    assert block.parameters[0].name == "imu_cutoff"
+    assert block.parameters[0].line == 3
+    assert block.parameters[0].column == 24
+    assert block.parameters[1].name == "as_of"
+    assert block.parameters[2].name == "as_of"
+    assert block.parameters[2].line == 4
+    let code_params = decided.SqlBlock.code_parameters(block)
+    assert code_params.len() == 1
+    assert code_params[0].name == "imu_cutoff"
+}
+
+test "parses proof blocks with prose and sql" {
+    let source = "Claim. Rests on ![[context]].\n\n```proof check=claim-holds\ncomponent = crate::claim\nharness = claim_holds\nsources = src/lib.rs, tests/claim.rs\ncommand = cargo test claim_holds\n```\n"
+    let note = decided.parse_note("claim", source)?
+    assert note.proof_blocks.len() == 1
+    let block = note.proof_blocks[0]
+    assert block.name == "claim-holds"
+    assert block.component == "crate::claim"
+    assert block.harness == "claim_holds"
+    assert block.sources.len() == 2
+    assert block.sources[0] == "src/lib.rs"
+    assert block.command == "cargo test claim_holds"
+    assert block.line == 3
+    let found = decided.Note.proof_block(note, "claim-holds")
+    match found {
+        .Some(found_block) => assert found_block.harness == "claim_holds",
+        .None => assert false,
+    }
+    let missing = decided.Note.proof_block(note, "other")
+    assert missing is .None
+}
+
+test "rejects malformed fences and proof blocks" {
+    let unnamed_sql = try decided.parse_note("a", "```sql\nSELECT 1\n```\n")
+    assert unnamed_sql.is_err()
+    let duplicate = try decided.parse_note("a", "```sql check=x\nSELECT 1\n```\n```sql check=x\nSELECT 2\n```\n")
+    assert duplicate.is_err()
+    let bad_proof = try decided.parse_note("a", "```proof check=p\ncomponent = c\nharness = h\nsources = src/../lib.rs\ncommand = x\n```\n")
+    assert bad_proof.is_err()
+    let missing_key = try decided.parse_note("a", "```proof check=p\ncomponent = c\nharness = h\nsources = src/lib.rs\n```\n")
+    assert missing_key.is_err()
+    let unknown_key = try decided.parse_note("a", "```proof check=p\ncomponent = c\nharness = h\nsources = src/lib.rs\ncommand = x\nextra = y\n```\n")
+    assert unknown_key.is_err()
+    let unterminated = try decided.parse_note("a", "```sql check=x\nSELECT 1\n")
+    assert unterminated.is_err()
+}
+
+test "loads wiki directory" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-wiki")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        std.sys.write_text(std.path.join(dir, "a.md"), "Rests on ![[b]].\n")?
+        std.sys.write_text(std.path.join(dir, "b.md"), "Samples.\n")?
+        let wiki = decided.load_wiki(dir)?
+        assert decided.Wiki.len(wiki) == 2
+        assert decided.Wiki.contains(wiki, "a")
+        assert decided.Wiki.contains(wiki, "b")
+        assert !decided.Wiki.contains(wiki, "missing")
+        assert wiki.ids.len() == 2
+        assert wiki.ids[0] == "a"
+        assert wiki.ids[1] == "b"
+        let note = decided.Wiki.get(wiki, "a")
+        match note {
+            .Some(a_note) => assert a_note.justifications[0].target == "b",
+            .None => assert false,
+        }
+    }
+}

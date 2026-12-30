@@ -1,0 +1,24 @@
+namespace decided
+
+test "scalar values" {
+    let a = decided.ScalarValue.Float { value: 40.0 }
+    assert decided.ScalarValue.render(a.clone()) == "40.0"
+    assert decided.ScalarValue.canonical(a) == "40.0"
+    let b = decided.ScalarValue.Float { value: 0.5 }
+    assert decided.ScalarValue.render(b.clone()) == "0.5"
+    assert decided.ScalarValue.canonical(b) == "0.5"
+    let t = decided.ScalarValue.Text { value: "hi" }
+    assert decided.ScalarValue.render(t.clone()) == "hi"
+    assert decided.ScalarValue.canonical(t) == "\"hi\""
+    let n: i64 = -3
+    assert decided.ScalarValue.render(decided.ScalarValue.Int { value: n }) == "-3"
+    assert decided.ScalarValue.canonical(decided.ScalarValue.Null) == "NULL"
+    let tv = decided.ScalarValue.to_json(decided.ScalarValue.Int { value: n })
+    assert tv.as_i64() == .Some(n)
+    let obj = std.json.object()
+    obj.push("a", tv)
+    let value = obj.finish()
+    let rendered = decided.render_pretty(value)
+    assert rendered.ends_with("\n")
+    assert rendered.contains("\"a\": 1") == false
+}

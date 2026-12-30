@@ -1,0 +1,178 @@
+namespace decided
+
+test "sha256 digest vector and framing" {
+    assert decided.sha256_digest_str("abc") == "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let bytes = std.bytes.of_str("abc")
+    assert decided.sha256_digest_bytes(bytes) == "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let out = std.bytes.Bytes.new()
+    let value = std.bytes.of_str("xy")
+    decided.append_field(mut out, "a", value)
+    assert out.len() == 14
+    assert out.byte(0) == 97
+    assert out.byte(1) == 61
+    assert out.byte(2) == 0
+    assert out.byte(9) == 2
+    assert out.byte(10) == 58
+    assert out.byte(11) == 120
+    assert out.byte(12) == 121
+    assert out.byte(13) == 10
+}
+
+test "computes acceptance lock hashes like the reference" {
+    let empty: Vec<decided.DependencyHash> = []
+    let lock = decided.AcceptanceLock.compute("note", "40.0", empty)
+    assert lock.note_hash == "sha256:edb465624291e4053c6c5ea4b7eb320dec773e10a57d26b95dcf0564f8e310f8"
+    assert lock.value_hash == "sha256:e15274dcfe2d0cb541e8aa23fef7aaaa116bfcbc937d35ffda9d4506c8d7e785"
+    assert lock.hash == "sha256:314dd87d55662220a45346090de8784cc57b7eae47bd015f1122c349f8415094"
+    assert decided.AcceptanceLock.recomputed_hash(lock.clone()) == lock.hash
+    assert lock.dependency_hashes.len() == 0
+
+    let unordered: Vec<decided.DependencyHash> = []
+    unordered.push(decided.DependencyHash { id: "b", hash: "sha256:bbbb" })
+    unordered.push(decided.DependencyHash { id: "a", hash: "sha256:aaaa" })
+    let lock_b = decided.AcceptanceLock.compute("note", "40.0", unordered)
+    assert lock_b.dependency_hashes[0].id == "a"
+    assert lock_b.dependency_hashes[1].id == "b"
+    let ordered: Vec<decided.DependencyHash> = []
+    ordered.push(decided.DependencyHash { id: "a", hash: "sha256:aaaa" })
+    ordered.push(decided.DependencyHash { id: "b", hash: "sha256:bbbb" })
+    let lock_a = decided.AcceptanceLock.compute("note", "40.0", ordered)
+    assert lock_a.hash == lock_b.hash
+    assert lock_a.hash != lock.hash
+    assert decided.AcceptanceLock.matches(lock_a.clone(), lock_b.clone())
+}
+
+test "computes lock diffs" {
+    let deps: Vec<decided.DependencyHash> = []
+    deps.push(decided.DependencyHash { id: "a", hash: "sha256:aaaa" })
+    deps.push(decided.DependencyHash { id: "b", hash: "sha256:bbbb" })
+    let accepted = decided.AcceptanceLock.compute("note", "40.0", deps)
+    let diff = decided.AcceptanceLock.diff(accepted.clone(), accepted.clone())
+    assert decided.LockDiff.is_match(diff)
+    let changed_deps: Vec<decided.DependencyHash> = []
+    changed_deps.push(decided.DependencyHash { id: "a", hash: "sha256:aaaa" })
+    changed_deps.push(decided.DependencyHash { id: "b", hash: "sha256:cccc" })
+    changed_deps.push(decided.DependencyHash { id: "c", hash: "sha256:dddd" })
+    let current = decided.AcceptanceLock.compute("note changed", "41.0", changed_deps)
+    let changed = decided.AcceptanceLock.diff(accepted.clone(), current)
+    assert changed.note_changed
+    assert changed.value_changed
+    assert changed.combined_hash_changed
+    assert changed.dependency_changes.len() == 2
+    assert changed.dependency_changes[0] == "b"
+    assert changed.dependency_changes[1] == "c"
+    assert !decided.LockDiff.is_match(changed.clone())
+    assert decided.LockDiff.has_content_change(changed)
+    assert decided.AcceptanceLock.matches(accepted.clone(), accepted)
+}
+
+test "round-trips lock file json with sorted keys" {
+    let deps: Vec<decided.DependencyHash> = []
+    deps.push(decided.DependencyHash { id: "z", hash: "sha256:zz" })
+    deps.push(decided.DependencyHash { id: "a", hash: "sha256:aa" })
+    let lock = decided.AcceptanceLock.compute("note", "40.0", deps)
+    let metadata = decided.AcceptanceMetadata {
+        accepted_at: .Some("2026-12-28T00:00:00Z"),
+        accepted_by: .Some("alice"),
+    }
+    let file = decided.LockFile.new()
+    let file = decided.LockFile.accept(move file, "z_note", lock.clone(), metadata.clone())
+    let file = decided.LockFile.accept(move file, "a_note", lock.clone(), metadata)
+    let json = decided.LockFile.to_json(file)
+    assert json.ends_with("\n")
+    assert json.contains("\"schema\": \"decided.acceptance-locks.v1\"")
+    let a_pos = std.text.find_sub_in(json, 0, json.len(), "\"a_note\":") ?? 999999
+    let z_pos = std.text.find_sub_in(json, 0, json.len(), "\"z_note\":") ?? 999999
+    assert a_pos < z_pos
+    assert z_pos < 999999
+    let da = std.text.find_sub_in(json, 0, json.len(), "\"a\": \"sha256:aa\"") ?? 999999
+    let dz = std.text.find_sub_in(json, 0, json.len(), "\"z\": \"sha256:zz\"") ?? 999999
+    assert da < dz
+    assert dz < 999999
+
+    let parsed = decided.LockFile.from_json(json)?
+    assert parsed.schema == decided.LOCK_FILE_SCHEMA
+    assert parsed.records.len() == 2
+    match parsed.records.get_cloned_str("a_note") {
+        .Some(found_record) => {
+            assert found_record.lock.hash == lock.hash
+            assert found_record.lock.note_hash == lock.note_hash
+            assert found_record.lock.value_hash == lock.value_hash
+            assert found_record.lock.dependency_hashes.len() == 2
+            assert found_record.metadata.accepted_at == .Some("2026-12-28T00:00:00Z")
+            assert found_record.metadata.accepted_by == .Some("alice")
+        },
+        .None => assert false,
+    }
+}
+
+test "parses minimal lock file json and rejects bad schemas" {
+    let json = r#"{
+  "schema": "decided.acceptance-locks.v1",
+  "records": {
+    "n": {
+      "lock": {
+        "note_hash": "sha256:x",
+        "value_hash": "sha256:y",
+        "dependency_hashes": {"a": "sha256:z"},
+        "hash": "sha256:w"
+      }
+    }
+  }
+}
+"#
+    let parsed = decided.LockFile.from_json(json)?
+    match parsed.records.get_cloned_str("n") {
+        .Some(found) => {
+            assert found.lock.note_hash == "sha256:x"
+            assert found.lock.value_hash == "sha256:y"
+            assert found.lock.hash == "sha256:w"
+            assert found.lock.dependency_hashes.len() == 1
+            assert found.lock.dependency_hashes[0].id == "a"
+            assert found.lock.dependency_hashes[0].hash == "sha256:z"
+            assert found.metadata.accepted_at is .None
+            assert found.metadata.accepted_by is .None
+        },
+        .None => assert false,
+    }
+
+    let bad_schema = r#"{"schema": "decided.acceptance-locks.v2", "records": {}}"#
+    let result = try decided.LockFile.from_json(bad_schema)
+    assert result.is_err()
+    let bad_json = try decided.LockFile.from_json("{not json")
+    assert bad_json.is_err()
+}
+
+test "loads and saves lock files" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-lock")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let path = std.path.join(dir, "plans/acceptance-locks.json")
+        let empty: Vec<decided.DependencyHash> = []
+        let lock = decided.AcceptanceLock.compute("note", "40.0", empty)
+        let file = decided.LockFile.new()
+        let file = decided.LockFile.accept(
+            move file,
+            "imu_cutoff",
+            lock.clone(),
+            decided.AcceptanceMetadata { accepted_at: .Some("now"), accepted_by: .None },
+        )
+        decided.save_lock_file(path, file)?
+        let loaded = decided.load_lock_file(path)?
+        assert loaded.records.len() == 1
+        match decided.LockFile.record(loaded, "imu_cutoff") {
+            .Some(found) => {
+                assert found.lock.hash == lock.hash
+                assert found.metadata.accepted_at == .Some("now")
+            },
+            .None => assert false,
+        }
+        let missing_path = std.path.join(dir, "missing/locks.json")
+        let missing_result = try decided.load_lock_file(missing_path)
+        assert missing_result.is_err()
+        let default_file = decided.load_lock_file_or_default(missing_path)?
+        assert default_file.schema == decided.LOCK_FILE_SCHEMA
+        assert default_file.records.len() == 0
+    }
+}

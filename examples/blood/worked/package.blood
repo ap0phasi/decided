@@ -1,0 +1,6 @@
+Package {
+    name: "worked"
+    version: "0.1.0"
+    entry: "worked.main"
+    deps: [Dep { name: "decided", caps: [.Clock, .Fs, .Stdio] }]
+}

@@ -7,11 +7,16 @@ test the beliefs behind the notes, named `proof check=` blocks attach proof
 obligations and freshness to notes, and `wiki check` computes status, appends
 results to an append-only ledger, and reports what needs attention.
 
-The authoritative product specification is [`SPEC.md`](SPEC.md). The MVP
-implementation lives in the Rust workspace under `crates/`, with worked example
-notes in `wiki/`, sample evidence in `evidence/`, compiled example call sites
-in `examples/worked/`, and a self-contained nested example under
-`examples/microgrid/`.
+The authoritative product specification is [`SPEC.md`](SPEC.md). This
+repository is a monorepo with two implementations of that specification: the
+original Rust workspace under `crates/` and a Blood workspace under `blood/`.
+They share the note grammar and status/lock contract, as well as the
+repository's `wiki/`, `evidence/`, and `sources.sql` layout, though the SQL
+dialect differs (Rust uses DuckDB; Blood uses SQLite; see
+[`docs/blood.md`](docs/blood.md)). The Rust MVP lives under `crates/`, with
+worked example notes in `wiki/`, sample evidence in `evidence/`, compiled
+example call sites in `examples/worked/`, and a self-contained nested example
+under `examples/microgrid/`.
 
 **New here?** Follow the [quickstart](docs/quickstart.md): it starts from a
 small real Rust program with hard-coded judgment calls, adds Decided step by
@@ -26,6 +31,21 @@ step, runs the checks, and demonstrates failure and change propagation.
 - `crates/decided-macros/` — `decided!`, `open!`, and `derive!` proc macros.
 - `crates/decided-cli/` — the `wiki` binary (`wiki check`, `wiki accept`,
   `wiki prove`, `wiki graph`, `wiki manifest`, `wiki beads sync`).
+- `blood/packages/decided/` — Blood core library: value carriers, wiki parser,
+  graph validation, source scanner, acceptance locks, status propagation, proof
+  freshness, SQLite SQL execution, JSONL ledger, check/accept orchestration,
+  and manifest/graph artifacts.
+- `blood/packages/decided-cli/` — the Blood `decided` CLI (`check`, `accept`,
+  `manifest`, `graph`).
+- `blood/packages/decided-tui/` — self-contained terminal UI built on `tui`.
+- `blood/packages/decided-ui/` — self-contained native desktop UI built on `ui`.
+- `blood/README.md` — Blood workspace overview.
+- `examples/blood/worked/` — Blood worked example with call sites, wiki notes,
+  SQLite `sources.sql`, evidence, and generated artifacts.
+- `workspace.blood`, `package.lock` — Blood workspace definition and pinned
+  external packages.
+- `docs/philosophy.md` — review of the approach, tensions, and open questions.
+- `docs/blood.md` — Blood implementation and port guide.
 - `docs/quickstart.md` — self-contained walkthrough on a small Rust project.
 - `wiki/` — worked example notes for the IMU pipeline and tank planning.
 - `examples/worked/` — compiled Rust call sites that exercise the worked notes.
@@ -35,6 +55,58 @@ step, runs the checks, and demonstrates failure and change propagation.
 - `sources.sql` — external read-only DuckDB views available to wiki SQL blocks.
 - `tests/fixtures/` — end-to-end fixtures for the planning status propagation
   and open-decision examples.
+
+## Blood implementation
+
+The Blood workspace under `blood/` implements the same model as a native single
+binary with an in-process SQLite backend: the `decided` core package, the
+`decided-cli` CLI, self-contained `decided-tui` and `decided-ui` interfaces,
+and the `examples/blood/worked/` example. Blood call sites are pure functions
+(`decided.decided(...)`, `decided.open(...)`, `decided.derive(...)`), so note
+existence is enforced by `decided check`/source scan rather than at compile
+time. Blood SQL uses the SQLite dialect, the ledger is JSONL, and proof commands
+remain Rust-side; see [`docs/blood.md`](docs/blood.md) for the full contract
+comparison, commands, and limitations, and [`docs/philosophy.md`](docs/philosophy.md)
+for the design review.
+
+Run the Blood workspace gates from the repository root:
+
+```bash
+blood pkg lock
+blood check
+blood test
+```
+
+Run the Blood CLI against the Blood worked example:
+
+```bash
+blood run decided_cli.main -- check --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+blood run decided_cli.main -- accept imu_sample_rate --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+blood run decided_cli.main -- check --release --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+blood run decided_cli.main -- manifest --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+blood run decided_cli.main -- graph --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+```
+
+After accepting the worked notes in dependency order, `contact_time` and
+`tank_volume` remain `PROVISIONAL`, the other notes are `OK`, draft check exits
+`0`, and release check exits `1`. `decided accept` is the only Blood path that
+writes `acceptance-locks.json`, and `decided check` appends `ledger.jsonl`; both
+live under `examples/blood/worked/plans/decided-mvp/build/` and are generated
+through the CLI/accept path, never hand-edited.
+
+The TUI and UI open `examples/blood/worked` by default and accept a note only on
+an explicit user action through `decided.accept`:
+
+```bash
+blood run decided_tui.main -- --help
+blood build decided_tui.main -o target/decided-tui.exe
+blood build decided_ui.main -o decided-ui.exe
+./decided-ui.exe --help
+```
+
+See [`blood/README.md`](blood/README.md), [`docs/blood.md`](docs/blood.md), and
+the package READMEs under `blood/packages/` for options, outputs, and binding
+differences. The Rust commands below remain unchanged.
 
 ## Worked-example quickstart
 
@@ -487,7 +559,10 @@ Explicitly out of scope for the MVP:
 - Choosing or integrating an external graph/sign-off tool (throughline,
   Doorstop) or a version-control provenance layer such as DeltaDB.
 - Production UI/dashboard, Gantt chart rendering, or a full schedule engine
-  beyond generated graph/manifest and ready-query reporting.
+  beyond generated graph/manifest and ready-query reporting for the Rust MVP;
+  the Blood packages include self-contained TUI/UI interfaces (see
+  [`docs/blood.md`](docs/blood.md)), but not Gantt rendering or a full schedule
+  engine.
 - Autonomous acceptance policy configuration beyond the default human-accepts
   rule; changing lock rules or `sources.sql` requires human review.
 - Public-health/safety sign-off workflow beyond representing the policy; no

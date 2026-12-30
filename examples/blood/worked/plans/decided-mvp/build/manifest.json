@@ -1,0 +1,111 @@
+{
+  "schema": "decided.manifest.v1",
+  "entries": [
+    {
+      "id": "imu_cutoff",
+      "kind": "decided",
+      "value": 40.0,
+      "unit": "Hertz",
+      "code_site": {
+        "file": "main.blood",
+        "line": 37,
+        "column": 18
+      },
+      "expression": "Hertz { value: 40.0 }",
+      "arguments": [
+        "\"imu_cutoff\"",
+        "Hertz { value: 40.0 }"
+      ],
+      "upstream": []
+    },
+    {
+      "id": "overload_drop_oldest",
+      "kind": "decided",
+      "value": "DropOldest",
+      "unit": "Overload",
+      "code_site": {
+        "file": "main.blood",
+        "line": 38,
+        "column": 20
+      },
+      "expression": "Overload.DropOldest",
+      "arguments": [
+        "\"overload_drop_oldest\"",
+        "Overload.DropOldest"
+      ],
+      "upstream": []
+    },
+    {
+      "id": "peak_flow",
+      "kind": "decided",
+      "value": 100.0,
+      "unit": "LitresPerSec",
+      "code_site": {
+        "file": "main.blood",
+        "line": 39,
+        "column": 16
+      },
+      "expression": "LitresPerSec { value: 100.0 }",
+      "arguments": [
+        "\"peak_flow\"",
+        "LitresPerSec { value: 100.0 }"
+      ],
+      "upstream": []
+    },
+    {
+      "id": "contact_time",
+      "kind": "open",
+      "value": 30.0,
+      "unit": "Minutes",
+      "code_site": {
+        "file": "main.blood",
+        "line": 40,
+        "column": 16
+      },
+      "expression": "Minutes { value: 30.0 }",
+      "arguments": [
+        "\"contact_time\"",
+        "Minutes { value: 30.0 }"
+      ],
+      "upstream": []
+    },
+    {
+      "id": "baffle_factor",
+      "kind": "decided",
+      "value": 0.5,
+      "unit": null,
+      "code_site": {
+        "file": "main.blood",
+        "line": 41,
+        "column": 40
+      },
+      "expression": "0.5",
+      "arguments": [
+        "\"baffle_factor\"",
+        "0.5"
+      ],
+      "upstream": []
+    },
+    {
+      "id": "tank_volume",
+      "kind": "derive",
+      "value": "contact_volume(flow.value, time.value, baffle.value)",
+      "unit": null,
+      "code_site": {
+        "file": "main.blood",
+        "line": 42,
+        "column": 16
+      },
+      "expression": "contact_volume(flow.value, time.value, baffle.value)",
+      "arguments": [
+        "\"tank_volume\"",
+        "contact_volume(flow.value, time.value, baffle.value)"
+      ],
+      "upstream": [
+        "peak_flow",
+        "contact_time",
+        "baffle_factor"
+      ]
+    }
+  ]
+}

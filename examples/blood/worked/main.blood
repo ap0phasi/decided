@@ -1,0 +1,60 @@
+namespace worked
+
+@derive(Copy, Show)
+pub struct Hertz {
+    pub value: f64,
+}
+
+@derive(Copy, Show)
+pub struct LitresPerSec {
+    pub value: f64,
+}
+
+@derive(Copy, Show)
+pub struct Minutes {
+    pub value: f64,
+}
+
+@derive(Copy, Show)
+pub enum Overload {
+    DropOldest,
+}
+
+pub struct DemoValues {
+    pub cutoff: decided.Decided<Hertz>,
+    pub overload: decided.Decided<Overload>,
+    pub flow: decided.Decided<LitresPerSec>,
+    pub time: decided.Open<Minutes>,
+    pub baffle: decided.Decided<f64>,
+    pub tank: decided.Decided<f64>,
+}
+
+pub fn contact_volume(flow: LitresPerSec, time: Minutes, baffle: f64) -> f64 {
+    flow.value * time.value * 60.0 / 1000.0 / baffle
+}
+
+pub fn demo() -> DemoValues {
+    let cutoff = decided.decided("imu_cutoff", Hertz { value: 40.0 })
+    let overload = decided.decided("overload_drop_oldest", Overload.DropOldest)
+    let flow = decided.decided("peak_flow", LitresPerSec { value: 100.0 })
+    let time = decided.open("contact_time", Minutes { value: 30.0 })
+    let baffle: decided.Decided<f64> = decided.decided("baffle_factor", 0.5)
+    let tank = decided.derive("tank_volume", contact_volume(flow.value, time.value, baffle.value))
+    DemoValues { cutoff, overload, flow, time, baffle, tank }
+}
+
+priv fn print_summary() -> () needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let values = demo()
+    std.sys.Stdio.write_out(
+        "cutoff=${values.cutoff.value.value} overload=${values.overload.value} flow=${values.flow.value.value} contact_time=${values.time.value.value} baffle=${values.baffle.value} tank=${values.tank.value}\n",
+    )?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        match try { print_summary()? } {
+            .Ok(_) => 0,
+            .Err(_) => 1,
+        }
+    }
+}

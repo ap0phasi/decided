@@ -1,0 +1,231 @@
+namespace decided_tui
+
+priv fn tui_write_signature(root: str, notes: Vec<str>) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.join(root, "wiki"))?
+    std.sys.write_text(std.path.join(root, "sources.sql"), "")?
+    for i in 0..notes.len() {
+        let name = "${notes[i]}.md"
+        std.sys.write_text(
+            std.path.join(root, std.path.join("wiki", name)),
+            "# ${notes[i]}\n\nOnly prose body for ${notes[i]}.\n",
+        )?
+    }
+}
+
+test "normalizes and parses options with worked-example defaults" {
+    let normalized = normalize_args(["--root=examples/blood/worked", "--release"])
+    assert normalized.len() == 3
+    assert normalized[0] == "--root"
+    assert normalized[1] == "examples/blood/worked"
+    assert normalized[2] == "--release"
+
+    let defaults = parse_args([])
+    match defaults {
+        .Ok(CliAction.Run(cfg)) => {
+            assert cfg.root == "."
+            assert cfg.wiki_dir == "examples/blood/worked/wiki"
+            assert cfg.sources == "examples/blood/worked/sources.sql"
+            assert cfg.scan_root == "examples/blood/worked"
+            assert cfg.lock_file == "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json"
+            assert cfg.ledger == "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl"
+            assert cfg.mode == decided.BuildMode.Draft
+        },
+        .Ok(CliAction.Help) => { assert false },
+        .Err(_) => { assert false },
+    }
+
+    let parsed = parse_args([
+        "--root=examples/x",
+        "--wiki-dir",
+        "notes",
+        "--sources=db/sources.sql",
+        "--scan",
+        "src",
+        "--ledger",
+        "out/ledger.jsonl",
+        "--lock-file=out/locks.json",
+        "--release",
+    ])
+    match parsed {
+        .Ok(CliAction.Run(cfg)) => {
+            assert cfg.root == "examples/x"
+            assert cfg.wiki_dir == "notes"
+            assert cfg.sources == "db/sources.sql"
+            assert cfg.scan_root == "src"
+            assert cfg.ledger == "out/ledger.jsonl"
+            assert cfg.lock_file == "out/locks.json"
+            assert cfg.mode == decided.BuildMode.Release
+        },
+        .Ok(CliAction.Help) => { assert false },
+        .Err(_) => { assert false },
+    }
+
+    match parse_args(["--root", "examples/x"]) {
+        .Ok(CliAction.Run(cfg)) => {
+            assert cfg.root == "examples/x"
+            assert cfg.wiki_dir == "wiki"
+            assert cfg.sources == "sources.sql"
+            assert cfg.scan_root == ""
+            assert cfg.lock_file == ""
+            assert cfg.ledger == ""
+            assert cfg.mode == decided.BuildMode.Draft
+        },
+        .Ok(CliAction.Help) => { assert false },
+        .Err(_) => { assert false },
+    }
+
+    match parse_args(["--help"]) {
+        .Ok(CliAction.Help) => {},
+        .Ok(CliAction.Run(cfg)) => {
+            assert cfg.root == "."
+            assert false
+        },
+        .Err(_) => { assert false },
+    }
+    assert parse_args(["--nope"]).is_err()
+    assert parse_args(["--root"]).is_err()
+    assert parse_args(["--draft", "--release"]).is_err()
+    assert parse_args(["extra"]).is_err()
+}
+
+test "draws notes, prose, and selection from a temp fixture" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-tui-draw")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let names: Vec<str> = ["only", "resting"]
+        tui_write_signature(root.clone(), names)?
+
+        let config = AppConfig {
+            root: root.clone(),
+            wiki_dir: "wiki",
+            sources: "sources.sql",
+            scan_root: "",
+            lock_file: "",
+            ledger: "",
+            mode: decided.BuildMode.Draft,
+        }
+        let state = load_state(config)
+        assert state.message.len() == 0
+        assert state.report.notes.len() == 2
+        assert state.report.notes[0].note_id == "only"
+        assert state.report.notes[1].note_id == "resting"
+        assert state.selected == 0
+
+        let app = tui.TestApp.new<Msg>(100u16, 30u16)
+        let _ = app.draw { mut v => draw(state, mut v) }
+        assert app.contains("Decided")
+        assert app.contains("OK 0")
+        assert app.contains("UNACCEPTED 2")
+        assert app.contains("only")
+        assert app.contains("resting")
+        assert app.contains("Only prose body for only.")
+        assert app.contains("Notes")
+        assert app.contains("Detail")
+        assert app.contains("Reload")
+        assert app.contains("Accept")
+        assert app.contains("q")
+        assert app.contains("ready")
+
+        let action = update(mut state, Msg.Select(1u64))
+        assert action == tui.Action.Redraw
+        assert state.selected == 1
+        let _ = app.draw { mut v => draw(state, mut v) }
+        assert app.contains("Only prose body for resting.")
+
+        let clamped = update(mut state, Msg.Select(99u64))
+        assert clamped == tui.Action.Redraw
+        assert state.selected == 1
+    }
+}
+
+test "accept action writes the lock and reloads status" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-tui-accept")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let names: Vec<str> = ["only"]
+        tui_write_signature(root.clone(), names)?
+
+        let config = AppConfig {
+            root: root.clone(),
+            wiki_dir: "wiki",
+            sources: "sources.sql",
+            scan_root: "",
+            lock_file: "",
+            ledger: "",
+            mode: decided.BuildMode.Draft,
+        }
+        let state = load_state(config)
+        assert state.report.notes.len() == 1
+        assert state.report.notes[0].status == decided.Status.Unaccepted
+
+        let lock_path = std.path.join(root, "plans/decided-mvp/build/acceptance-locks.json")
+        assert !std.sys.Fs.exists(lock_path.clone())?
+
+        let action = update(mut state, Msg.Accept)
+        assert action == tui.Action.Redraw
+        assert state.message.starts_with("accepted only sha256:")
+        assert state.report.notes[0].status == decided.Status.Ok
+        assert std.sys.Fs.exists(lock_path.clone())?
+
+        let lock_file = decided.load_lock_file(lock_path)?
+        match decided.LockFile.record(lock_file, "only") {
+            .Some(record) => {
+                assert record.metadata.accepted_by == .Some("decided-tui")
+            },
+            .None => { assert false },
+        }
+
+        let reloaded = update(mut state, Msg.Reload)
+        assert reloaded == tui.Action.Redraw
+        assert state.message == "reloaded"
+        assert state.report.notes[0].status == decided.Status.Ok
+
+        let quit = update(mut state, Msg.Quit)
+        assert quit == tui.Action.Quit
+    }
+}
+
+test "missing wiki reports an error and draws an empty report" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-tui-error")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let config = AppConfig {
+            root: root.clone(),
+            wiki_dir: "wiki",
+            sources: "sources.sql",
+            scan_root: "",
+            lock_file: "",
+            ledger: "",
+            mode: decided.BuildMode.Draft,
+        }
+        let state = load_state(config)
+        assert state.message.starts_with("check error:")
+        assert state.report.notes.len() == 0
+        assert state.wiki.len() == 0
+
+        let app = tui.TestApp.new<Msg>(100u16, 30u16)
+        let _ = app.draw { mut v => draw(state, mut v) }
+        assert app.contains("Decided")
+        assert app.contains("No notes found")
+        assert app.contains("check error:")
+
+        let action = update(mut state, Msg.Select(4u64))
+        assert action == tui.Action.Redraw
+        assert state.selected == 0
+        let accepted = update(mut state, Msg.Accept)
+        assert accepted == tui.Action.Redraw
+        assert state.message == "no note selected"
+    }
+}
+
+test "on_key quits on q and escape and ignores others" {
+    let q = terminal.Event.Key { code: 'q', mods: 0u8, kind: terminal.KEY_PRESS }
+    assert on_key(q) == tui.Action.Quit
+    let esc = terminal.Event.Key { code: terminal.KEY_ESCAPE, mods: 0u8, kind: terminal.KEY_PRESS }
+    assert on_key(esc) == tui.Action.Quit
+    let other = terminal.Event.Key { code: 'x', mods: 0u8, kind: terminal.KEY_PRESS }
+    assert on_key(other) == tui.Action.None
+}

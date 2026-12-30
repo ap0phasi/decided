@@ -1,0 +1,216 @@
+namespace decided
+
+priv fn test_block(sources: Vec<str>) -> ProofBlock {
+    ProofBlock {
+        name: "claim-holds",
+        component: "crate::claim",
+        harness: "claim_holds",
+        sources: sources.clone(),
+        command: "cargo test claim_holds",
+        line: 1,
+    }
+}
+
+priv fn test_record(result: ProofResult, input_hash: str, detail: Option<str>) -> ProofLockRecord {
+    ProofLockRecord {
+        note_id: "claim",
+        check_name: "claim-holds",
+        component: "crate::claim",
+        harness: "claim_holds",
+        command: "cargo test claim_holds",
+        result,
+        input_hash: input_hash.clone(),
+        run_id: "run-1",
+        run_timestamp: "2026-12-28T00:00:00Z",
+        git_commit: "abc",
+        duration_ms: 12,
+        detail: detail.clone(),
+    }
+}
+
+test "proof input hash matches reference framing" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-proof-hash")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all(std.path.join(root, "src"))?
+        std.sys.write_text(std.path.join(root, "src/a.rs"), "fn a() {}\n")?
+        std.sys.write_text(std.path.join(root, "src/b.rs"), "fn b() {}\n")?
+
+        let sources: Vec<str> = []
+        sources.push("src/b.rs")
+        sources.push("src/a.rs")
+        let block = test_block(sources)
+        let hash = decided.compute_proof_input_hash(block, root)?
+        assert hash == "sha256:2c3a0d6e3bcbefa82ac2e30a0a03554fa78af66b6ea72d9f9a3cd141d5730c32"
+        assert hash.len() == 71
+
+        let ordered: Vec<str> = []
+        ordered.push("src/a.rs")
+        ordered.push("src/b.rs")
+        let hash2 = decided.compute_proof_input_hash(test_block(ordered), root)?
+        assert hash2 == hash
+
+        std.sys.write_text(std.path.join(root, "src/a.rs"), "fn a() { /* changed */ }\n")?
+        let changed = decided.compute_proof_input_hash(test_block(sources), root)?
+        assert changed != hash
+
+        let missing_sources: Vec<str> = []
+        missing_sources.push("src/missing.rs")
+        let missing = try decided.compute_proof_input_hash(test_block(missing_sources), root)
+        let error = match missing {
+            .Ok(_) => "",
+            .Err(e) => decided.Error.describe(e),
+        }
+        assert error.contains("missing")
+        assert error.contains("src/missing.rs")
+    }
+}
+
+test "proof input hash covers directories deterministically" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-proof-dir")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = std.r#test.TempDir.path(tmp)
+        let root = std.path.join(base, "root")
+        let mirror = std.path.join(base, "mirror")
+        std.sys.Fs.make_dir_all(std.path.join(root, "crate/nested"))?
+        std.sys.Fs.make_dir_all(std.path.join(mirror, "crate/nested"))?
+        std.sys.write_text(std.path.join(root, "crate/lib.rs"), "pub fn x() {}\n")?
+        std.sys.write_text(std.path.join(root, "crate/nested/mod.rs"), "mod x;\n")?
+        std.sys.write_text(std.path.join(mirror, "crate/nested/mod.rs"), "mod x;\n")?
+        std.sys.write_text(std.path.join(mirror, "crate/lib.rs"), "pub fn x() {}\n")?
+        std.sys.write_text(std.path.join(root, "crate/README.md"), "ignored\n")?
+        let sources: Vec<str> = []
+        sources.push("crate")
+        let dir_hash = decided.compute_proof_input_hash(test_block(sources.clone()), root)?
+        let mirror_hash = decided.compute_proof_input_hash(test_block(sources.clone()), mirror)?
+        assert dir_hash == mirror_hash
+        std.sys.write_text(std.path.join(root, "crate/README.md"), "still ignored\n")?
+        let after_md = decided.compute_proof_input_hash(test_block(sources.clone()), root)?
+        assert after_md == dir_hash
+        std.sys.write_text(std.path.join(root, "crate/extra.blood"), "fn y() {}\n")?
+        let after_blood = decided.compute_proof_input_hash(test_block(sources.clone()), root)?
+        assert after_blood != dir_hash
+        std.sys.write_text(std.path.join(root, "crate/nested/mod.rs"), "mod x; mod y;\n")?
+        let after_rs = decided.compute_proof_input_hash(test_block(sources), root)?
+        assert after_rs != after_blood
+    }
+}
+
+test "proof lock json round trip and freshness" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-proof-lock")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.write_text(std.path.join(root, "lib.rs"), "pub fn a() {}\n")?
+        let sources: Vec<str> = []
+        sources.push("lib.rs")
+        let block = test_block(sources)
+        let hash = decided.compute_proof_input_hash(block.clone(), root)?
+        let lock = decided.ProofLockFile.new()
+        let record = test_record(.Pass, hash.clone(), .Some("ok"))
+        decided.ProofLockFile.insert_record(mut lock, record)
+        let fresh = decided.ProofLockFile.freshness(lock, "claim", block.clone(), root)
+        assert fresh.0 == decided.ProofResult.Pass
+        assert fresh.1 == .Some("ok")
+
+        let json = decided.ProofLockFile.to_json(lock)
+        assert json.ends_with("\n")
+        assert json.contains("\"schema\": \"decided.proof-locks.v1\"")
+        let parsed = decided.ProofLockFile.from_json(json)?
+        let stored = decided.ProofLockFile.record(parsed, "claim", "claim-holds")
+        match stored {
+            .Some(found_record) => {
+                assert found_record.result == decided.ProofResult.Pass
+                assert found_record.input_hash == hash
+                assert found_record.duration_ms == 12
+                assert found_record.detail == .Some("ok")
+            },
+            .None => assert false,
+        }
+
+        std.sys.write_text(std.path.join(root, "lib.rs"), "pub fn b() {}\n")?
+        let stale = decided.ProofLockFile.freshness(lock, "claim", block.clone(), root)
+        assert stale.0 == decided.ProofResult.Stale
+        match stale.1 {
+            .Some(detail) => assert detail.contains("changed"),
+            .None => assert false,
+        }
+        let missing = decided.ProofLockFile.freshness(lock, "other", block, root)
+        assert missing.0 == decided.ProofResult.Missing
+        assert missing.1 == .None
+
+        let fail_lock = decided.ProofLockFile.new()
+        decided.ProofLockFile.insert_record(mut fail_lock, test_record(.Fail, hash, .Some("boom")))
+        let failed = decided.ProofLockFile.freshness(fail_lock, "claim", test_block(sources), root)
+        assert failed.0 == decided.ProofResult.Fail
+        assert failed.1 == .Some("boom")
+    }
+}
+
+test "parses minimal proof lock json and rejects bad schema" {
+    let json = r#"{
+  "schema": "decided.proof-locks.v1",
+  "records": {
+    "claim:claim-holds": {
+      "note_id": "claim",
+      "check_name": "claim-holds",
+      "component": "crate::claim",
+      "harness": "claim_holds",
+      "command": "cargo test claim_holds",
+      "result": "PASS",
+      "input_hash": "sha256:abc",
+      "run_id": "run-1",
+      "run_timestamp": "2026-12-28T00:00:00Z",
+      "git_commit": "deadbeef",
+      "duration_ms": 12
+    }
+  }
+}
+"#
+    let parsed = decided.ProofLockFile.from_json(json)?
+    assert parsed.schema == decided.PROOF_LOCK_SCHEMA
+    assert parsed.records.len() == 1
+    assert decided.proof_record_key("claim", "claim-holds") == "claim:claim-holds"
+    match parsed.records.get_cloned_str("claim:claim-holds") {
+        .Some(record) => {
+            assert record.note_id == "claim"
+            assert record.check_name == "claim-holds"
+            assert record.result == decided.ProofResult.Pass
+            assert record.input_hash == "sha256:abc"
+            assert record.duration_ms == 12
+            assert record.detail is .None
+        },
+        .None => assert false,
+    }
+    let bad_schema = r#"{"schema": "decided.proof-locks.v2", "records": {}}"#
+    let result = try decided.ProofLockFile.from_json(bad_schema)
+    assert result.is_err()
+    assert decided.proof_lock_path("acceptance-locks.json") == "proof-locks.json"
+    let nested = decided.proof_lock_path("plans/build/acceptance-locks.json")
+    assert nested.ends_with("proof-locks.json")
+}
+
+test "loads and saves proof lock files" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-proof-save")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let path = std.path.join(dir, "nested/proof-locks.json")
+        let lock = decided.ProofLockFile.new()
+        decided.ProofLockFile.insert_record(mut lock, test_record(.Pass, "sha256:abc", .None))
+        decided.save_proof_lock_file(path, lock)?
+        let loaded = decided.load_proof_lock_file(path)?
+        assert loaded.records.len() == 1
+        let stored = decided.ProofLockFile.record(loaded, "claim", "claim-holds")
+        match stored {
+            .Some(found_record) => assert found_record.input_hash == "sha256:abc",
+            .None => assert false,
+        }
+        let missing_path = std.path.join(dir, "missing/proof-locks.json")
+        let default_file = decided.load_proof_lock_file_or_default(missing_path)?
+        assert default_file.schema == decided.PROOF_LOCK_SCHEMA
+        assert default_file.records.len() == 0
+    }
+}

@@ -1,0 +1,148 @@
+namespace decided
+
+priv fn test_lock(note: str, value: str) -> AcceptanceLock {
+    let deps: Vec<DependencyHash> = []
+    AcceptanceLock.compute(note, value, deps)
+}
+
+test "computes status precedence" {
+    let current = test_lock("note", "1")
+    let accepted = current.clone()
+
+    let base = decided.DecisionStatusInput.new(current.clone(), .Some(accepted.clone()))
+    assert decided.compute_status(base, []) == decided.Status.Ok
+
+    let proof_failed = decided.DecisionStatusInput.new(current.clone(), .Some(accepted.clone()))
+    proof_failed.proof_failed = true
+    proof_failed.provisional = true
+    proof_failed.check_failed = true
+    assert decided.compute_status(proof_failed, [decided.Status.Provisional]) == decided.Status.Fail
+
+    let provisional = decided.DecisionStatusInput.new(current.clone(), .Some(accepted.clone()))
+    provisional.provisional = true
+    provisional.check_failed = true
+    assert decided.compute_status(provisional, []) == decided.Status.Provisional
+
+    let dep_provisional = decided.DecisionStatusInput.new(current.clone(), .Some(accepted.clone()))
+    dep_provisional.check_failed = true
+    assert decided.compute_status(dep_provisional, [decided.Status.Provisional]) == decided.Status.Provisional
+
+    let check_failed = decided.DecisionStatusInput.new(current.clone(), .Some(accepted.clone()))
+    check_failed.check_failed = true
+    assert decided.compute_status(check_failed, []) == decided.Status.Fail
+
+    let unaccepted = decided.DecisionStatusInput.new(current.clone(), .None)
+    assert decided.compute_status(unaccepted, []) == decided.Status.Unaccepted
+
+    let note_changed = decided.DecisionStatusInput.new(current.clone(), .Some(test_lock("other", "1")))
+    assert decided.compute_status(note_changed, []) == decided.Status.Unaccepted
+
+    let value_changed = decided.DecisionStatusInput.new(current.clone(), .Some(test_lock("note", "2")))
+    assert decided.compute_status(value_changed, []) == decided.Status.Unaccepted
+
+    let dep_failed = decided.DecisionStatusInput.new(current.clone(), .Some(accepted.clone()))
+    assert decided.compute_status(dep_failed, [decided.Status.Fail]) == decided.Status.Suspect
+    let dep_unaccepted = decided.DecisionStatusInput.new(current.clone(), .Some(accepted.clone()))
+    assert decided.compute_status(dep_unaccepted, [decided.Status.Unaccepted]) == decided.Status.Suspect
+
+    let accepted_deps: Vec<DependencyHash> = []
+    accepted_deps.push(decided.DependencyHash { id: "a", hash: "sha256:old" })
+    let current_deps: Vec<DependencyHash> = []
+    current_deps.push(decided.DependencyHash { id: "a", hash: "sha256:new" })
+    let accepted_lock = decided.AcceptanceLock.compute("note", "1", accepted_deps)
+    let current_lock = decided.AcceptanceLock.compute("note", "1", current_deps)
+    let dep_changed = decided.DecisionStatusInput.new(current_lock, .Some(accepted_lock))
+    assert decided.compute_status(dep_changed, [decided.Status.Ok]) == decided.Status.Unaccepted
+
+    let stale_hash = accepted.clone()
+    stale_hash.hash = "sha256:bad"
+    let stale = decided.DecisionStatusInput.new(current.clone(), .Some(stale_hash))
+    assert decided.compute_status(stale, []) == decided.Status.Unaccepted
+}
+
+test "status graph propagates and detects errors" {
+    let lock = test_lock("note", "1")
+    let graph = decided.StatusGraph.new()
+    let c_input = decided.DecisionStatusInput.new(lock.clone(), .Some(lock.clone()))
+    let b_input = decided.DecisionStatusInput.new(lock.clone(), .Some(lock.clone()))
+    b_input.dependencies.push("c")
+    let a_input = decided.DecisionStatusInput.new(lock.clone(), .Some(lock.clone()))
+    a_input.dependencies.push("b")
+    decided.StatusGraph.insert(mut graph, "c", c_input)
+    decided.StatusGraph.insert(mut graph, "b", b_input)
+    decided.StatusGraph.insert(mut graph, "a", a_input)
+    assert decided.StatusGraph.len(graph) == 3
+    let statuses = decided.StatusGraph.compute_all(graph)?
+    assert statuses.get_cloned_str("a") == .Some(decided.Status.Ok)
+    assert statuses.get_cloned_str("b") == .Some(decided.Status.Ok)
+    assert statuses.get_cloned_str("c") == .Some(decided.Status.Ok)
+    assert decided.StatusGraph.status(graph, "a")? == decided.Status.Ok
+
+    let graph2 = decided.StatusGraph.new()
+    let c2 = decided.DecisionStatusInput.new(lock.clone(), .None)
+    let b2 = decided.DecisionStatusInput.new(lock.clone(), .Some(lock.clone()))
+    b2.dependencies.push("c")
+    let a2 = decided.DecisionStatusInput.new(lock.clone(), .Some(lock.clone()))
+    a2.dependencies.push("b")
+    decided.StatusGraph.insert(mut graph2, "c", c2)
+    decided.StatusGraph.insert(mut graph2, "b", b2)
+    decided.StatusGraph.insert(mut graph2, "a", a2)
+    let statuses2 = decided.StatusGraph.compute_all(graph2)?
+    assert statuses2.get_cloned_str("c") == .Some(decided.Status.Unaccepted)
+    assert statuses2.get_cloned_str("b") == .Some(decided.Status.Suspect)
+    assert statuses2.get_cloned_str("a") == .Some(decided.Status.Suspect)
+
+    let graph3 = decided.StatusGraph.new()
+    let c3 = decided.DecisionStatusInput.new(lock.clone(), .Some(lock.clone()))
+    c3.provisional = true
+    let b3 = decided.DecisionStatusInput.new(lock.clone(), .Some(lock.clone()))
+    b3.dependencies.push("c")
+    b3.check_failed = true
+    let a3 = decided.DecisionStatusInput.new(lock.clone(), .Some(lock.clone()))
+    a3.dependencies.push("b")
+    decided.StatusGraph.insert(mut graph3, "c", c3)
+    decided.StatusGraph.insert(mut graph3, "b", b3)
+    decided.StatusGraph.insert(mut graph3, "a", a3)
+    let statuses3 = decided.StatusGraph.compute_all(graph3)?
+    assert statuses3.get_cloned_str("c") == .Some(decided.Status.Provisional)
+    assert statuses3.get_cloned_str("b") == .Some(decided.Status.Provisional)
+    assert statuses3.get_cloned_str("a") == .Some(decided.Status.Provisional)
+    let provisional = decided.provisional_decisions(statuses3)
+    assert provisional.len() == 3
+    assert provisional[0] == "a"
+    assert provisional[1] == "b"
+    assert provisional[2] == "c"
+    let rejected = decided.release_rejected(statuses3)
+    assert rejected.len() == 3
+    let draft_rejected = decided.BuildMode.rejected(decided.BuildMode.Draft, statuses3)
+    assert draft_rejected.len() == 0
+    let enforce_release = try decided.BuildMode.enforce(decided.BuildMode.Release, statuses3)
+    assert enforce_release.is_err()
+    decided.BuildMode.enforce(decided.BuildMode.Draft, statuses3)?
+
+    let unknown_graph = decided.StatusGraph.new()
+    let missing_status = try decided.StatusGraph.status(unknown_graph, "missing")
+    assert missing_status.is_err()
+
+    let bad_dep_graph = decided.StatusGraph.new()
+    let bad_input = decided.DecisionStatusInput.new(lock.clone(), .Some(lock.clone()))
+    bad_input.dependencies.push("missing")
+    decided.StatusGraph.insert(mut bad_dep_graph, "a", bad_input)
+    let missing_dep = try decided.StatusGraph.compute_all(bad_dep_graph)
+    assert missing_dep.is_err()
+
+    let cycle_graph = decided.StatusGraph.new()
+    let x_input = decided.DecisionStatusInput.new(lock.clone(), .Some(lock.clone()))
+    x_input.dependencies.push("y")
+    let y_input = decided.DecisionStatusInput.new(lock.clone(), .Some(lock.clone()))
+    y_input.dependencies.push("x")
+    decided.StatusGraph.insert(mut cycle_graph, "x", x_input)
+    decided.StatusGraph.insert(mut cycle_graph, "y", y_input)
+    let cycle_result = try decided.StatusGraph.compute_all(cycle_graph)
+    let cycle_message = match cycle_result {
+        .Ok(_) => "",
+        .Err(e) => decided.Error.describe(e),
+    }
+    assert cycle_message.contains("dependency cycle")
+    assert cycle_message.contains("x -> y -> x")
+}

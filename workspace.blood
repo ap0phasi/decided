@@ -1,0 +1,6 @@
+Workspace {
+    members: ["blood/packages/*", "examples/blood/*"]
+    grants: [
+        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

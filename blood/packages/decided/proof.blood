@@ -1,0 +1,485 @@
+namespace decided
+
+pub const PROOF_LOCK_SCHEMA: str = "decided.proof-locks.v1"
+pub const DEFAULT_PROOF_LOCK_FILE_NAME: str = "proof-locks.json"
+
+@derive(Copy, Show, Eq)
+pub enum ProofResult {
+    Pass,
+    Fail,
+    Stale,
+    Missing,
+}
+
+pub fn ProofResult.as_str(result: ProofResult) -> str {
+    match result {
+        .Pass => "PASS",
+        .Fail => "FAIL",
+        .Stale => "STALE",
+        .Missing => "MISSING",
+    }
+}
+
+pub fn ProofResult.parse(value: str) -> Option<ProofResult> {
+    if value == "PASS" {
+        .Some(.Pass)
+    } else if value == "FAIL" {
+        .Some(.Fail)
+    } else if value == "STALE" {
+        .Some(.Stale)
+    } else if value == "MISSING" {
+        .Some(.Missing)
+    } else {
+        .None
+    }
+}
+
+pub fn proof_record_key(note_id: str, check_name: str) -> str {
+    "$note_id:$check_name"
+}
+
+pub fn proof_lock_path(acceptance_lock_file: str) -> str {
+    let parent = std.path.parent_view(acceptance_lock_file)
+    if parent is .Some(view_parent) {
+        let parent_str = view_parent.to_owned()
+        if parent_str.len() > 0 && parent_str != "." {
+            return std.path.join(parent_str, DEFAULT_PROOF_LOCK_FILE_NAME)
+        }
+    }
+    DEFAULT_PROOF_LOCK_FILE_NAME.clone()
+}
+
+pub struct ProofLockRecord {
+    pub note_id: str,
+    pub check_name: str,
+    pub component: str,
+    pub harness: str,
+    pub command: str,
+    pub result: ProofResult,
+    pub input_hash: str,
+    pub run_id: str,
+    pub run_timestamp: str,
+    pub git_commit: str,
+    pub duration_ms: u64,
+    pub detail: Option<str>,
+}
+
+pub struct ProofLockFile {
+    pub schema: str,
+    pub records: Map<str, ProofLockRecord>,
+}
+
+pub fn ProofLockFile.new() -> ProofLockFile {
+    ProofLockFile { schema: PROOF_LOCK_SCHEMA.clone(), records: Map.new<str, ProofLockRecord>() }
+}
+
+pub fn ProofLockFile.insert_record(mut file: ProofLockFile, record: ProofLockRecord) {
+    let key = proof_record_key(record.note_id, record.check_name)
+    file.records.insert(key, record.clone())
+}
+
+pub fn ProofLockFile.record(file: ProofLockFile, note_id: str, check_name: str) -> Option<ProofLockRecord> {
+    let key = proof_record_key(note_id, check_name)
+    file.records.get_cloned_str(key)
+}
+
+priv fn normalize_label(path: str) -> str {
+    let normalized = path.replace("\\", "/")
+    let end = normalized.len()
+    while end > 1 && normalized.byte(end - 1) == 47 {
+        end -= 1
+    }
+    normalized[0..end].clone()
+}
+
+priv struct FileDigest {
+    label: str,
+    digest: str,
+}
+
+priv fn sorted_file_digests(entries: Vec<FileDigest>) -> Vec<FileDigest> {
+    let out: Vec<FileDigest> = []
+    for entry in entries {
+        let item = entry.clone()
+        let idx = out.len()
+        let placed: bool = false
+        for i in 0..out.len() {
+            if !placed && (out[i].label > item.label
+                || (out[i].label == item.label && out[i].digest > item.digest))
+            {
+                idx = i
+                placed = true
+            }
+        }
+        out.push(item.clone())
+        let k = out.len() - 1
+        while k > idx {
+            out[k] = out[k - 1].clone()
+            k -= 1
+        }
+        out[idx] = item
+    }
+    out
+}
+
+priv fn collect_proof_labels(
+    dir: str,
+    label: str,
+    mut out: Vec<str>,
+) needs { std.sys.Fs } fails { Error } {
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { path, kind } => fail Error.UnreadableSource {
+            source: label.clone(),
+            message: "failed to list directory ($kind)",
+        },
+    }
+    for entry in entries {
+        let name = entry.name
+        let child_label = if label.len() == 0 {
+            name.clone()
+        } else {
+            let s = label.clone()
+            s.push("/")
+            s.push(name)
+            s
+        }
+        let child_abs = std.path.join(dir, name)
+        if entry.kind == std.sys.FileKind.Dir {
+            collect_proof_labels(child_abs, child_label, mut out)?
+        } else if entry.kind == std.sys.FileKind.File {
+            let ext = std.path.extension_view(name)
+            if ext is .Some(ext_value) {
+                if ext_value == "rs" || ext_value == "blood" {
+                    out.push(child_label)
+                }
+            }
+        }
+    }
+}
+
+pub fn compute_proof_input_hash(
+    block: ProofBlock,
+    root: str,
+) -> str needs { std.sys.Fs } fails { Error } {
+    let payload = std.bytes.Bytes.new()
+    append_field_str(mut payload, "schema", "decided.proof-input-hash.v1")
+    append_field_str(mut payload, "check_name", block.name)
+    append_field_str(mut payload, "component", block.component)
+    append_field_str(mut payload, "harness", block.harness)
+    append_field_str(mut payload, "command", block.command)
+    let declared_sources = block.sources.clone()
+    declared_sources.sort()
+    for source in declared_sources {
+        append_field_str(mut payload, "source", source)
+    }
+    let entries: Vec<FileDigest> = []
+    for source in block.sources {
+        let source_path = std.path.join(root, source)
+        let stat_result = try { std.sys.Fs.stat(source_path)? } catch {
+            std.sys.IoError { path, kind } => {
+                if kind == std.sys.IoKind.NotFound {
+                    fail Error.MissingSource { source: source.clone() }
+                } else {
+                    fail Error.UnreadableSource {
+                        source: source.clone(),
+                        message: "failed to stat proof source",
+                    }
+                }
+            },
+        }
+        if stat_result.kind == std.sys.FileKind.File {
+            let bytes = try { std.sys.Fs.read(source_path)? } catch {
+                std.sys.IoError { path, kind } => fail Error.UnreadableSource {
+                    source: source.clone(),
+                    message: "failed to read proof source",
+                },
+            }
+            entries.push(FileDigest {
+                label: normalize_label(source),
+                digest: sha256_digest_bytes(bytes),
+            })
+        } else if stat_result.kind == std.sys.FileKind.Dir {
+            let labels: Vec<str> = []
+            let base_label = normalize_label(source)
+            collect_proof_labels(source_path, base_label, mut labels)?
+            labels.sort()
+            for label in move labels {
+                let file_path = std.path.join(root, label)
+                let bytes = try { std.sys.Fs.read(file_path)? } catch {
+                    std.sys.IoError { path, kind } => fail Error.UnreadableSource {
+                        source: source.clone(),
+                        message: "failed to read proof source file",
+                    },
+                }
+                entries.push(FileDigest {
+                    label,
+                    digest: sha256_digest_bytes(bytes),
+                })
+            }
+        } else {
+            fail Error.UnreadableSource {
+                source: source.clone(),
+                message: "source path is neither a file nor a directory",
+            }
+        }
+    }
+    let sorted = sorted_file_digests(entries)
+    let last_label = ""
+    let last_digest = ""
+    let has_last: bool = false
+    for entry in sorted {
+        if !has_last || entry.label != last_label || entry.digest != last_digest {
+            append_field_str(mut payload, "file_path", entry.label)
+            append_field_str(mut payload, "file_digest", entry.digest)
+            last_label = entry.label.clone()
+            last_digest = entry.digest.clone()
+            has_last = true
+        }
+    }
+    sha256_digest_bytes(payload.view_of())
+}
+
+pub fn freshness(
+    file: ProofLockFile,
+    note_id: str,
+    block: ProofBlock,
+    root: str,
+) -> (ProofResult, Option<str>) needs { std.sys.Fs } {
+    ProofLockFile.freshness(file, note_id, block, root)
+}
+
+pub fn ProofLockFile.freshness(
+    file: ProofLockFile,
+    note_id: str,
+    block: ProofBlock,
+    root: str,
+) -> (ProofResult, Option<str>) needs { std.sys.Fs } {
+    let record = ProofLockFile.record(file, note_id, block.name)
+    if record is .None {
+        return (ProofResult.Missing, .None)
+    }
+    let stored = record ?? ProofLockRecord {
+        note_id: "",
+        check_name: "",
+        component: "",
+        harness: "",
+        command: "",
+        result: .Missing,
+        input_hash: "",
+        run_id: "",
+        run_timestamp: "",
+        git_commit: "",
+        duration_ms: 0,
+        detail: .None,
+    }
+    match stored.result {
+        .Fail => (ProofResult.Fail, stored.detail.clone()),
+        .Pass => {
+            let hash_result = try compute_proof_input_hash(block, root)
+            match hash_result {
+                .Ok(hash) => {
+                    if hash == stored.input_hash {
+                        (ProofResult.Pass, stored.detail.clone())
+                    } else {
+                        (ProofResult.Stale, .Some("proof inputs changed since the last recorded pass"))
+                    }
+                },
+                .Err(e) => (ProofResult.Stale, .Some("proof input error: ${Error.describe(e)}")),
+            }
+        },
+        other => (other, stored.detail.clone()),
+    }
+}
+
+priv fn proof_record_to_json(record: ProofLockRecord) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("note_id", std.json.Value.Str { value: record.note_id.clone() })
+    obj.push("check_name", std.json.Value.Str { value: record.check_name.clone() })
+    obj.push("component", std.json.Value.Str { value: record.component.clone() })
+    obj.push("harness", std.json.Value.Str { value: record.harness.clone() })
+    obj.push("command", std.json.Value.Str { value: record.command.clone() })
+    obj.push("result", std.json.Value.Str { value: ProofResult.as_str(record.result) })
+    obj.push("input_hash", std.json.Value.Str { value: record.input_hash.clone() })
+    obj.push("run_id", std.json.Value.Str { value: record.run_id.clone() })
+    obj.push("run_timestamp", std.json.Value.Str { value: record.run_timestamp.clone() })
+    obj.push("git_commit", std.json.Value.Str { value: record.git_commit.clone() })
+    obj.push("duration_ms", std.json.Value.from_u64(record.duration_ms))
+    if record.detail is .Some(detail) {
+        obj.push("detail", std.json.Value.Str { value: detail.clone() })
+    }
+    obj.finish()
+}
+
+pub fn ProofLockFile.to_json(file: ProofLockFile) -> str {
+    let root = std.json.object()
+    root.push("schema", std.json.Value.Str { value: file.schema.clone() })
+    let records_obj = std.json.object()
+    let keys = file.records.keys()
+    keys.sort()
+    for key in keys {
+        let record = file.records.get_cloned_str(key)
+        if record is .Some(found) {
+            records_obj.push(key.clone(), proof_record_to_json(found))
+        }
+    }
+    root.push("records", records_obj.finish())
+    render_pretty(root.finish())
+}
+
+priv fn parse_proof_record(value: std.json.Value) -> ProofLockRecord fails { Error } {
+    match value {
+        .Object { .. } => {}
+        _ => fail Error.MalformedLock { message: "proof record must be an object" },
+    }
+    let note_id = object_str_field(value, "note_id")
+    if note_id is .None {
+        fail Error.MalformedLock { message: "proof record is missing note_id" }
+    }
+    let check_name = object_str_field(value, "check_name")
+    if check_name is .None {
+        fail Error.MalformedLock { message: "proof record is missing check_name" }
+    }
+    let component = object_str_field(value, "component")
+    if component is .None {
+        fail Error.MalformedLock { message: "proof record is missing component" }
+    }
+    let harness = object_str_field(value, "harness")
+    if harness is .None {
+        fail Error.MalformedLock { message: "proof record is missing harness" }
+    }
+    let command = object_str_field(value, "command")
+    if command is .None {
+        fail Error.MalformedLock { message: "proof record is missing command" }
+    }
+    let result_text = object_str_field(value, "result")
+    if result_text is .None {
+        fail Error.MalformedLock { message: "proof record is missing result" }
+    }
+    let parsed_result = ProofResult.parse(result_text ?? "")
+    if parsed_result is .None {
+        fail Error.MalformedLock { message: "proof record has an invalid result" }
+    }
+    let input_hash = object_str_field(value, "input_hash")
+    if input_hash is .None {
+        fail Error.MalformedLock { message: "proof record is missing input_hash" }
+    }
+    let run_id = object_str_field(value, "run_id")
+    if run_id is .None {
+        fail Error.MalformedLock { message: "proof record is missing run_id" }
+    }
+    let run_timestamp = object_str_field(value, "run_timestamp")
+    if run_timestamp is .None {
+        fail Error.MalformedLock { message: "proof record is missing run_timestamp" }
+    }
+    let git_commit = object_str_field(value, "git_commit")
+    if git_commit is .None {
+        fail Error.MalformedLock { message: "proof record is missing git_commit" }
+    }
+    let duration_opt = object_field(value, "duration_ms")
+    if duration_opt is .None {
+        fail Error.MalformedLock { message: "proof record is missing duration_ms" }
+    }
+    let duration_value = (duration_opt ?? std.json.Value.Null).as_u64()
+    if duration_value is .None {
+        fail Error.MalformedLock { message: "proof record duration_ms must be an integer" }
+    }
+    let detail: Option<str> = .None
+    match object_field(value, "detail") {
+        .None => {},
+        .Some(detail_value) => match detail_value {
+            .Null => {},
+            .Str { value } => detail = .Some(value.clone()),
+            _ => fail Error.MalformedLock { message: "proof record detail must be a string" },
+        },
+    }
+    ProofLockRecord {
+        note_id: note_id ?? "",
+        check_name: check_name ?? "",
+        component: component ?? "",
+        harness: harness ?? "",
+        command: command ?? "",
+        result: parsed_result ?? ProofResult.Missing,
+        input_hash: input_hash ?? "",
+        run_id: run_id ?? "",
+        run_timestamp: run_timestamp ?? "",
+        git_commit: git_commit ?? "",
+        duration_ms: duration_value ?? 0,
+        detail,
+    }
+}
+
+pub fn ProofLockFile.from_json(json: str) -> ProofLockFile fails { Error } {
+    let parsed = try { std.json.Value.parse(json)? } catch {
+        std.json.Bad { .. } => fail Error.MalformedLock { message: "invalid proof lock JSON" },
+    }
+    match parsed {
+        .Object { .. } => {}
+        _ => fail Error.MalformedLock { message: "proof lock root must be an object" },
+    }
+    let schema = object_str_field(parsed, "schema")
+    if schema is .None {
+        fail Error.MalformedLock { message: "proof lock is missing schema" }
+    }
+    let schema_value = schema ?? ""
+    if schema_value != PROOF_LOCK_SCHEMA {
+        fail Error.UnsupportedSchema { found: schema_value }
+    }
+    let records: Map<str, ProofLockRecord> = Map.new()
+    match object_field(parsed, "records") {
+        .None => {},
+        .Some(records_value) => match records_value {
+            .Object { keys, values } => {
+                let count = std.num.min(keys.len(), values.len())
+                for i in 0..count {
+                    let key = keys[i].clone()
+                    let record = parse_proof_record(values[i].clone())?
+                    records.insert(key, record)
+                }
+            },
+            .Null => {},
+            _ => fail Error.MalformedLock { message: "proof lock records must be an object" },
+        },
+    }
+    ProofLockFile { schema: schema_value, records }
+}
+
+pub fn load_proof_lock_file(path: str) -> ProofLockFile needs { std.sys.Fs } fails { Error } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to read proof lock file ($kind)" },
+        _ => fail Error.MalformedLock { message: "proof lock file is not valid UTF-8" },
+    }
+    ProofLockFile.from_json(text)?
+}
+
+pub fn load_proof_lock_file_or_default(path: str) -> ProofLockFile needs { std.sys.Fs } fails { Error } {
+    let present = try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to check proof lock file ($kind)" },
+    }
+    if !present {
+        return ProofLockFile.new()
+    }
+    load_proof_lock_file(path)?
+}
+
+pub fn save_proof_lock_file(path: str, file: ProofLockFile) needs { std.sys.Fs } fails { Error } {
+    if file.schema != PROOF_LOCK_SCHEMA {
+        fail Error.UnsupportedSchema { found: file.schema.clone() }
+    }
+    let parent_opt = std.path.parent_view(path)
+    if parent_opt is .Some(parent_view) {
+        let parent = parent_view.to_owned()
+        if parent.len() > 0 && parent != "." {
+            try {
+                std.sys.Fs.make_dir_all(parent)?
+            } catch {
+                std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to create proof lock parent directory ($kind)" },
+            }
+        }
+    }
+    let json = ProofLockFile.to_json(file)
+    try {
+        std.sys.write_text(path, json)?
+    } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to write proof lock file ($kind)" },
+    }
+}

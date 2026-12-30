@@ -1,0 +1,484 @@
+namespace decided
+
+priv fn check_find_note(report: CheckReport, id: str) -> Option<NoteReport> {
+    for note in report.notes {
+        if note.note_id == id {
+            return .Some(note.clone())
+        }
+    }
+    .None
+}
+
+test "check and accept flow updates statuses" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-check-accept")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all(std.path.join(root, "wiki"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "src"))?
+
+        std.sys.write_text(
+            std.path.join(root, "src/app.blood"),
+            r#"let imu_cutoff = decided.decided("imu_cutoff", 40.0)
+"#,
+        )?
+        std.sys.write_text(
+            std.path.join(root, "wiki/imu_sample_rate.md"),
+            "The IMU samples at 1 kHz.\n",
+        )?
+        std.sys.write_text(
+            std.path.join(root, "wiki/imu_cutoff.md"),
+            r#"I'd rather accept some noise than add lag.
+
+Rests on ![[imu_sample_rate]].
+
+```sql check=below-nyquist
+SELECT $imu_cutoff AS cutoff WHERE $imu_cutoff >= 500
+```
+"#,
+        )?
+
+        let report = decided.check(CheckOptions { root: root.clone() })?
+        assert report.notes.len() == 2
+        assert report.statuses.get_cloned_str("imu_cutoff") == .Some(Status.Unaccepted)
+        assert report.statuses.get_cloned_str("imu_sample_rate") == .Some(Status.Unaccepted)
+        assert report.check_failures == 0
+        assert report.exit_code() == 0
+        assert report.open_decisions.len() == 0
+        let cutoff_note = check_find_note(report, "imu_cutoff")
+        match cutoff_note {
+            .Some(note) => {
+                assert note.queries.len() == 1
+                assert note.queries[0].kind == "check"
+                assert note.queries[0].name == "below-nyquist"
+                assert note.queries[0].status == "PASS"
+                assert note.queries[0].detail is .None
+            },
+            .None => { assert false },
+        }
+
+        let ledger_path = std.path.join(root, "plans/decided-mvp/build/ledger.jsonl")
+        let ledger = decided.read_ledger(ledger_path)?
+        assert ledger.len() == 1
+        assert ledger[0].note_id == "imu_cutoff"
+        assert ledger[0].check_id == "below-nyquist"
+        assert ledger[0].query_kind == "check"
+        assert ledger[0].result_status == "PASS"
+        assert ledger[0].detail is .None
+        assert ledger[0].decision_status == .Some("UNACCEPTED")
+        assert ledger[0].git_commit == "unknown"
+        assert ledger[0].data_snapshot.starts_with("sha256:")
+
+        let accepted_sample = decided.accept(AcceptOptions {
+            note_id: "imu_sample_rate",
+            root: root.clone(),
+            accepted_by: .Some("tester"),
+        })?
+        assert accepted_sample.note_id == "imu_sample_rate"
+        assert accepted_sample.accepted_by == "tester"
+        assert accepted_sample.accepted_at.len() > 0
+        assert accepted_sample.lock_file.ends_with("acceptance-locks.json")
+
+        let after_sample = decided.check(CheckOptions { root: root.clone() })?
+        assert after_sample.statuses.get_cloned_str("imu_sample_rate") == .Some(Status.Ok)
+        assert after_sample.statuses.get_cloned_str("imu_cutoff") == .Some(Status.Unaccepted)
+
+        let accepted_cutoff = decided.accept(AcceptOptions {
+            note_id: "imu_cutoff",
+            root: root.clone(),
+            accepted_by: .Some("tester"),
+        })?
+        let accept_json = accepted_cutoff.render_json()
+        assert accept_json.ends_with("\n")
+        assert accept_json.contains("\"note_id\": \"imu_cutoff\"")
+        assert accepted_cutoff.render_human().starts_with("accepted imu_cutoff sha256:")
+
+        let accepted_report = decided.check(CheckOptions { root: root.clone() })?
+        assert accepted_report.statuses.get_cloned_str("imu_cutoff") == .Some(Status.Ok)
+        assert accepted_report.statuses.get_cloned_str("imu_sample_rate") == .Some(Status.Ok)
+        assert accepted_report.exit_code() == 0
+
+        let lock_path = std.path.join(root, "plans/decided-mvp/build/acceptance-locks.json")
+        let lock_file = decided.load_lock_file(lock_path)?
+        match decided.LockFile.record(lock_file, "imu_cutoff") {
+            .Some(record) => {
+                assert record.metadata.accepted_by == .Some("tester")
+                assert record.metadata.accepted_at is .Some
+                assert record.lock.dependency_hashes.len() == 1
+                assert record.lock.dependency_hashes[0].id == "imu_sample_rate"
+            },
+            .None => { assert false },
+        }
+
+        std.sys.write_text(
+            std.path.join(root, "src/app.blood"),
+            r#"let imu_cutoff = decided.decided("imu_cutoff", 60.0)
+"#,
+        )?
+        let changed = decided.check(CheckOptions { root: root.clone() })?
+        assert changed.statuses.get_cloned_str("imu_cutoff") == .Some(Status.Unaccepted)
+        assert changed.statuses.get_cloned_str("imu_sample_rate") == .Some(Status.Ok)
+
+        let _ = decided.accept(AcceptOptions {
+            note_id: "imu_cutoff",
+            root: root.clone(),
+            accepted_by: .Some("tester"),
+        })?
+        let reaccepted = decided.check(CheckOptions { root: root.clone() })?
+        assert reaccepted.statuses.get_cloned_str("imu_cutoff") == .Some(Status.Ok)
+
+        let unknown_result = try decided.accept(AcceptOptions {
+            note_id: "does_not_exist",
+            root: root.clone(),
+        })
+        assert unknown_result.is_err()
+    }
+}
+
+test "release mode reports failures provisional decisions and ledger rows" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-check-release")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all(std.path.join(root, "wiki"))?
+        std.sys.write_text(
+            std.path.join(root, "sources.sql"),
+            r#"CREATE VIEW pilot_runs AS
+SELECT CAST(NULL AS DOUBLE) AS contact_min
+WHERE FALSE;
+"#,
+        )?
+        std.sys.write_text(
+            std.path.join(root, "app.blood"),
+            r#"let open_value = decided.open("open_site", 30.0)
+"#,
+        )?
+        std.sys.write_text(
+            std.path.join(root, "wiki/open_note.md"),
+            r#"Waiting for the pilot study.
+
+```sql ready=pilot-results
+SELECT contact_min FROM pilot_runs
+```
+"#,
+        )?
+        std.sys.write_text(std.path.join(root, "wiki/open_site.md"), "Open decision.\n")?
+        std.sys.write_text(
+            std.path.join(root, "wiki/bad_check.md"),
+            r#"```sql check=always-fails
+SELECT 1 AS bad WHERE 1 = 1
+```
+"#,
+        )?
+        std.sys.write_text(
+            std.path.join(root, "wiki/good_check.md"),
+            r#"```sql check=always-passes
+SELECT 1 AS ok WHERE 1 = 0
+```
+"#,
+        )?
+
+        let report = decided.check(CheckOptions {
+            root: root.clone(),
+            mode: BuildMode.Release,
+        })?
+        assert report.notes.len() == 4
+        assert report.statuses.get_cloned_str("bad_check") == .Some(Status.Fail)
+        assert report.statuses.get_cloned_str("good_check") == .Some(Status.Unaccepted)
+        assert report.statuses.get_cloned_str("open_note") == .Some(Status.Provisional)
+        assert report.statuses.get_cloned_str("open_site") == .Some(Status.Provisional)
+        assert report.open_decisions.len() == 2
+        assert report.open_decisions[0] == "open_note"
+        assert report.open_decisions[1] == "open_site"
+        assert report.release_rejected.len() == 2
+        assert report.release_rejected[0] == "open_note"
+        assert report.release_rejected[1] == "open_site"
+        assert report.check_failures == 1
+        assert report.proved == 0
+        assert report.failed == 0
+        assert report.stale == 0
+        assert report.missing == 0
+        assert report.exit_code() == 1
+
+        let ledger_path = std.path.join(root, "plans/decided-mvp/build/ledger.jsonl")
+        let rows = decided.read_ledger(ledger_path)?
+        assert rows.len() == 3
+        assert rows[0].note_id == "bad_check"
+        assert rows[0].check_id == "always-fails"
+        assert rows[0].result_status == "FAIL"
+        assert rows[0].detail == .Some("query returned 1 row(s)")
+        assert rows[0].decision_status == .Some("FAIL")
+        assert rows[1].note_id == "good_check"
+        assert rows[1].result_status == "PASS"
+        assert rows[1].detail is .None
+        assert rows[1].decision_status == .Some("UNACCEPTED")
+        assert rows[2].note_id == "open_note"
+        assert rows[2].check_id == "pilot-results"
+        assert rows[2].query_kind == "ready"
+        assert rows[2].result_status == "WAITING"
+        assert rows[2].decision_status == .Some("PROVISIONAL")
+
+        let human = report.render_human()
+        assert human.starts_with("decided check (release)\n")
+        assert human.contains("note bad_check FAIL\n")
+        assert human.contains("  check always-fails: FAIL (query returned 1 row(s))\n")
+        assert human.contains("  ready pilot-results: WAITING\n")
+        assert human.contains("open_decisions: open_note, open_site\n")
+        assert human.contains("summary: notes=4 queries=3 check_failures=1 release_rejected=2 proved=0 failed=0 stale=0 missing=0\n")
+        assert human.contains("release rejected provisional decisions: open_note, open_site\n")
+
+        let json = report.render_json()
+        assert json.ends_with("\n")
+        assert json.contains("\"command\": \"check\"")
+        assert json.contains("\"mode\": \"release\"")
+        assert json.contains("\"status\": \"FAIL\"")
+        assert json.contains("\"check_failures\": 1")
+        assert json.contains("\"note_id\": \"open_note\"")
+        let parsed = try std.json.Value.parse(json)
+        assert parsed.is_ok()
+
+        let second = decided.check(CheckOptions {
+            root: root.clone(),
+            mode: BuildMode.Release,
+        })?
+        assert second.check_failures == 1
+        let rows_after = decided.read_ledger(ledger_path)?
+        assert rows_after.len() == 6
+    }
+}
+
+test "check runs rolling window queries over csv sources with as_of" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-check-window")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all(std.path.join(root, "wiki"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "evidence"))?
+        std.sys.write_text(
+            std.path.join(root, "evidence/imu.csv"),
+            "ts,dt_us\n2026-12-26T00:00:00Z,2000\n2026-01-01T00:00:00Z,1000\n",
+        )?
+        std.sys.write_text(
+            std.path.join(root, "sources.sql"),
+            r#"CREATE VIEW imu AS SELECT * FROM read_csv_auto('evidence/imu.csv');
+"#,
+        )?
+        std.sys.write_text(
+            std.path.join(root, "wiki/imu_rate.md"),
+            r#"```sql check=rate-range
+SELECT dt_us FROM imu
+WHERE ts > $as_of::TIMESTAMP - INTERVAL 7 DAY
+  AND dt_us NOT BETWEEN 990 AND 1010
+```
+"#,
+        )?
+        std.sys.write_text(
+            std.path.join(root, "wiki/imu_old.md"),
+            r#"```sql check=old-only
+SELECT 1 FROM imu
+WHERE ts > $as_of::TIMESTAMP - INTERVAL 7 DAY
+  AND dt_us = 999
+```
+"#,
+        )?
+
+        let report = decided.check(CheckOptions {
+            root: root.clone(),
+            as_of: .Some("2026-12-28T00:00:00Z"),
+        })?
+        assert report.statuses.get_cloned_str("imu_rate") == .Some(Status.Fail)
+        assert report.statuses.get_cloned_str("imu_old") == .Some(Status.Unaccepted)
+        assert report.check_failures == 1
+        assert report.data_snapshot.starts_with("sha256:")
+        match check_find_note(report, "imu_rate") {
+            .Some(note) => {
+                assert note.queries[0].status == "FAIL"
+                assert note.queries[0].detail == .Some("query returned 1 row(s)")
+            },
+            .None => { assert false },
+        }
+        match check_find_note(report, "imu_old") {
+            .Some(note) => {
+                assert note.queries[0].status == "PASS"
+                assert note.queries[0].detail is .None
+            },
+            .None => { assert false },
+        }
+    }
+}
+
+test "missing sources makes sql checks fail without aborting check" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-check-missing")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all(std.path.join(root, "wiki"))?
+        std.sys.write_text(
+            std.path.join(root, "wiki/needs_data.md"),
+            r#"```sql check=table-exists
+SELECT 1 FROM missing_table WHERE 1 = 1
+```
+"#,
+        )?
+        let report = decided.check(CheckOptions { root: root.clone() })?
+        assert report.statuses.get_cloned_str("needs_data") == .Some(Status.Fail)
+        assert report.check_failures == 1
+        assert report.exit_code() == 1
+        match check_find_note(report, "needs_data") {
+            .Some(note) => {
+                assert note.queries[0].status == "FAIL"
+                match note.queries[0].detail {
+                    .Some(detail) => assert detail.contains("query error"),
+                    .None => { assert false },
+                }
+            },
+            .None => { assert false },
+        }
+    }
+}
+
+test "check reports proof freshness without executing proofs" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-check-proof")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all(std.path.join(root, "wiki"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "src"))?
+        std.sys.write_text(std.path.join(root, "src/claim.blood"), "fn claim_holds() {}\n")?
+        std.sys.write_text(
+            std.path.join(root, "wiki/claim.md"),
+            r#"A claim.
+
+```proof check=claim-holds
+component = crate::claim
+harness = claim_holds
+sources = src/claim.blood
+command = cargo test claim_holds
+```
+"#,
+        )?
+
+        let missing_report = decided.check(CheckOptions { root: root.clone() })?
+        assert missing_report.statuses.get_cloned_str("claim") == .Some(Status.Fail)
+        assert missing_report.proved == 0
+        assert missing_report.failed == 0
+        assert missing_report.stale == 0
+        assert missing_report.missing == 1
+        assert missing_report.exit_code() == 1
+        match check_find_note(missing_report, "claim") {
+            .Some(note) => {
+                assert note.proofs.len() == 1
+                assert note.proofs[0].name == "claim-holds"
+                assert note.proofs[0].result == ProofResult.Missing
+                assert note.proofs[0].detail is .None
+            },
+            .None => { assert false },
+        }
+
+        let wiki = decided.load_wiki(std.path.join(root, "wiki"))?
+        let block = match wiki.get("claim") {
+            .Some(note) => note.proof_blocks[0].clone(),
+            .None => {
+                assert false
+                ProofBlock {
+                    name: "",
+                    component: "",
+                    harness: "",
+                    sources: [],
+                    command: "",
+                    line: 0,
+                }
+            },
+        }
+        let hash = decided.compute_proof_input_hash(block, root)?
+        let proof_file = decided.ProofLockFile.new()
+        decided.ProofLockFile.insert_record(
+            mut proof_file,
+            ProofLockRecord {
+                note_id: "claim",
+                check_name: "claim-holds",
+                component: "crate::claim",
+                harness: "claim_holds",
+                command: "cargo test claim_holds",
+                result: .Pass,
+                input_hash: hash.clone(),
+                run_id: "run-1",
+                run_timestamp: "2026-12-28T00:00:00Z",
+                git_commit: "abc",
+                duration_ms: 1,
+                detail: .None,
+            },
+        )
+        decided.save_proof_lock_file(
+            std.path.join(root, "plans/decided-mvp/build/proof-locks.json"),
+            proof_file,
+        )?
+
+        let passed_report = decided.check(CheckOptions { root: root.clone() })?
+        assert passed_report.statuses.get_cloned_str("claim") == .Some(Status.Unaccepted)
+        assert passed_report.proved == 1
+        assert passed_report.failed == 0
+        assert passed_report.stale == 0
+        assert passed_report.missing == 0
+        assert passed_report.exit_code() == 0
+        match check_find_note(passed_report, "claim") {
+            .Some(note) => {
+                assert note.proofs[0].result == ProofResult.Pass
+            },
+            .None => { assert false },
+        }
+
+        std.sys.write_text(std.path.join(root, "src/claim.blood"), "fn claim_holds() { let _ = 1; }\n")?
+        let stale_report = decided.check(CheckOptions { root: root.clone() })?
+        assert stale_report.statuses.get_cloned_str("claim") == .Some(Status.Fail)
+        assert stale_report.stale == 1
+        assert stale_report.exit_code() == 1
+    }
+}
+
+test "data flow dependencies propagate suspect status" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-check-dataflow")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all(std.path.join(root, "wiki"))?
+        std.sys.write_text(std.path.join(root, "wiki/a.md"), "Value A.\n")?
+        std.sys.write_text(std.path.join(root, "wiki/b.md"), "Value B.\n")?
+        std.sys.write_text(
+            std.path.join(root, "app.blood"),
+            r#"let a = decided.decided("a", 1)
+let b = decided.derive("b", a + 1)
+"#,
+        )?
+
+        let initial = decided.check(CheckOptions { root: root.clone() })?
+        assert initial.statuses.get_cloned_str("a") == .Some(Status.Unaccepted)
+        assert initial.statuses.get_cloned_str("b") == .Some(Status.Unaccepted)
+
+        let _ = decided.accept(AcceptOptions { note_id: "a", root: root.clone() })?
+        let _ = decided.accept(AcceptOptions { note_id: "b", root: root.clone() })?
+        let accepted = decided.check(CheckOptions { root: root.clone() })?
+        assert accepted.statuses.get_cloned_str("a") == .Some(Status.Ok)
+        assert accepted.statuses.get_cloned_str("b") == .Some(Status.Ok)
+
+        let lock_path = std.path.join(root, "plans/decided-mvp/build/acceptance-locks.json")
+        let lock_file = decided.load_lock_file(lock_path)?
+        match decided.LockFile.record(lock_file, "b") {
+            .Some(record) => {
+                assert record.lock.dependency_hashes.len() == 1
+                assert record.lock.dependency_hashes[0].id == "a"
+            },
+            .None => { assert false },
+        }
+
+        std.sys.write_text(
+            std.path.join(root, "app.blood"),
+            r#"let a = decided.decided("a", 2)
+let b = decided.derive("b", a + 1)
+"#,
+        )?
+        let changed = decided.check(CheckOptions { root: root.clone() })?
+        assert changed.statuses.get_cloned_str("a") == .Some(Status.Unaccepted)
+        assert changed.statuses.get_cloned_str("b") == .Some(Status.Suspect)
+    }
+}

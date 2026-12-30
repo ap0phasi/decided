@@ -1,0 +1,932 @@
+namespace decided
+
+pub struct ScannedSite {
+    pub note_id: str,
+    pub kind: ValueKind,
+    pub file: str,
+    pub line: u64,
+    pub column: u64,
+    pub arguments: Vec<str>,
+    pub expression: str,
+    pub value: ScalarValue,
+    pub unit: Option<str>,
+    pub upstream: Vec<str>,
+}
+
+pub struct AdmissibleRange {
+    pub unit: str,
+    pub min: f64,
+    pub max: f64,
+    pub file: str,
+    pub line: u64,
+}
+
+pub struct Scan {
+    pub sites: Vec<ScannedSite>,
+    pub admissible: Vec<AdmissibleRange>,
+}
+
+@derive(Copy, Show, Eq)
+priv struct Location {
+    line: u64,
+    column: u64,
+}
+
+priv struct Binding {
+    name: str,
+    note_id: str,
+    pos: u64,
+}
+
+priv struct ParsedCall {
+    kind: ValueKind,
+    note_id: str,
+    args: Vec<str>,
+    expression: str,
+    start: u64,
+    end: u64,
+    line: u64,
+    column: u64,
+}
+
+priv fn is_ident_start(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+priv fn is_ident_continue(b: u8) -> bool {
+    is_ident_start(b) || (b >= 48 && b <= 57)
+}
+
+priv fn is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+priv fn skip_ws(source: str, pos: u64) -> u64 {
+    let i = pos
+    let n = source.len()
+    while i < n && is_ws(source.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+priv fn skip_quoted_string(source: str, pos: u64) -> u64 {
+    let i = pos + 1
+    let n = source.len()
+    while i < n {
+        let b = source.byte(i)
+        if b == 92 {
+            i += 2
+        } else if b == 34 {
+            return i + 1
+        } else {
+            i += 1
+        }
+    }
+    n
+}
+
+priv fn skip_char_literal(source: str, pos: u64) -> u64 {
+    let i = pos + 1
+    let n = source.len()
+    while i < n {
+        let b = source.byte(i)
+        if b == 92 {
+            i += 2
+        } else if b == 39 {
+            return i + 1
+        } else if b == 10 {
+            return i
+        } else {
+            i += 1
+        }
+    }
+    n
+}
+
+priv fn raw_string_end(source: str, pos: u64) -> Option<u64> {
+    let n = source.len()
+    if pos >= n || source.byte(pos) != 114 {
+        return .None
+    }
+    let j: u64 = pos + 1
+    let hashes: u64 = 0
+    while j < n && source.byte(j) == 35 {
+        hashes += 1
+        j += 1
+    }
+    if j >= n || source.byte(j) != 34 {
+        return .None
+    }
+    let i = j + 1
+    while i < n {
+        if source.byte(i) == 34 {
+            let ok = true
+            for h in 0..hashes {
+                if i + 1 + h >= n || source.byte(i + 1 + h) != 35 {
+                    ok = false
+                    break
+                }
+            }
+            if ok {
+                return .Some(i + 1 + hashes)
+            }
+        }
+        i += 1
+    }
+    .Some(n)
+}
+
+priv fn skip_line_comment(source: str, pos: u64) -> u64 {
+    let i = pos + 2
+    let n = source.len()
+    while i < n && source.byte(i) != 10 {
+        i += 1
+    }
+    i
+}
+
+priv fn location_at(source: str, offset: u64) -> Location {
+    let line: u64 = 1
+    let line_start: u64 = 0
+    for i in 0..offset {
+        if source.byte(i) == 10 {
+            line += 1
+            line_start = i + 1
+        }
+    }
+    Location { line, column: offset - line_start + 1 }
+}
+
+priv fn find_matching_paren(source: str, open_pos: u64) -> Option<u64> {
+    let n = source.len()
+    let depth: u64 = 1
+    let i = open_pos + 1
+    while i < n {
+        let b = source.byte(i)
+        if b == 47 && i + 1 < n && source.byte(i + 1) == 47 {
+            i = skip_line_comment(source, i)
+        } else if b == 34 {
+            i = skip_quoted_string(source, i)
+        } else if b == 39 {
+            i = skip_char_literal(source, i)
+        } else if b == 114 {
+            let raw_end = raw_string_end(source, i)
+            if raw_end is .Some(end) {
+                i = end
+            } else {
+                i += 1
+            }
+        } else if b == 40 {
+            depth += 1
+            i += 1
+        } else if b == 41 {
+            depth -= 1
+            if depth == 0 {
+                return .Some(i)
+            }
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+priv fn split_top_level_args(text: str) -> Vec<str> {
+    let args: Vec<str> = []
+    let n = text.len()
+    let depth: u64 = 0
+    let in_closure_params: bool = false
+    let seg_start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b = text.byte(i)
+        if b == 47 && i + 1 < n && text.byte(i + 1) == 47 {
+            i = skip_line_comment(text, i)
+        } else if b == 34 {
+            i = skip_quoted_string(text, i)
+        } else if b == 39 {
+            i = skip_char_literal(text, i)
+        } else if b == 114 {
+            let raw_end = raw_string_end(text, i)
+            if raw_end is .Some(end) {
+                i = end
+            } else {
+                i += 1
+            }
+        } else if b == 124 && depth == 0 {
+            in_closure_params = !in_closure_params
+            i += 1
+        } else if b == 40 || b == 91 || b == 123 {
+            depth += 1
+            i += 1
+        } else if b == 41 || b == 93 || b == 125 {
+            if depth > 0 {
+                depth -= 1
+            }
+            i += 1
+        } else if b == 44 && depth == 0 && !in_closure_params {
+            let part = text[seg_start..i].trim()
+            if part.len() > 0 {
+                args.push(part.clone())
+            }
+            i += 1
+            seg_start = i
+        } else {
+            i += 1
+        }
+    }
+    let last = text[seg_start..n].trim()
+    if last.len() > 0 {
+        args.push(last.clone())
+    }
+    args
+}
+
+priv fn parse_string_literal(text: str) -> Option<str> {
+    let s = text.trim()
+    let n = s.len()
+    if n == 0 {
+        return .None
+    }
+    if s.byte(0) == 34 {
+        let out = ""
+        let seg_start: u64 = 1
+        let i: u64 = 1
+        while i < n {
+            let b = s.byte(i)
+            if b == 92 {
+                let piece = s[seg_start..i]
+                out.push(piece)
+                if i + 1 >= n {
+                    return .None
+                }
+                let esc = s.byte(i + 1)
+                if esc == 110 {
+                    out.push("\n")
+                } else if esc == 116 {
+                    out.push("\t")
+                } else if esc == 114 {
+                    out.push("\r")
+                } else if esc == 92 {
+                    out.push("\\")
+                } else if esc == 34 {
+                    out.push("\"")
+                } else if esc == 39 {
+                    out.push("'")
+                } else if esc == 48 {
+                    std.text.push_byte(mut out, 0)
+                } else {
+                    out.push("\\")
+                    if esc < 128 {
+                        std.text.push_byte(mut out, esc)
+                    } else {
+                        out.push("?")
+                    }
+                }
+                i += 2
+                seg_start = i
+            } else if b == 34 {
+                out.push(s[seg_start..i])
+                if i == n - 1 {
+                    return .Some(out)
+                }
+                return .None
+            } else {
+                i += 1
+            }
+        }
+        return .None
+    }
+    if s.byte(0) == 114 {
+        let j: u64 = 1
+        let hashes: u64 = 0
+        while j < n && s.byte(j) == 35 {
+            hashes += 1
+            j += 1
+        }
+        if j < n && s.byte(j) == 34 {
+            let content_start = j + 1
+            let closing_len = 1 + hashes
+            if n < content_start + closing_len {
+                return .None
+            }
+            let close_pos = n - closing_len
+            if s.byte(close_pos) != 34 {
+                return .None
+            }
+            let ok = true
+            for h in 0..hashes {
+                if s.byte(close_pos + 1 + h) != 35 {
+                    ok = false
+                    break
+                }
+            }
+            if ok {
+                return .Some(s[content_start..close_pos].clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn is_path_text(text: str) -> bool {
+    if text.len() == 0 {
+        return false
+    }
+    let parts = text.split(".")
+    for part in parts {
+        if part.len() == 0 || !is_ident_start(part.byte(0)) {
+            return false
+        }
+        for i in 1..part.len() {
+            if !is_ident_continue(part.byte(i)) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn parse_i64_opt(text: str) -> Option<i64> {
+    try {
+        .Some(std.num.parse_i64(text)?)
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => .None,
+    }
+}
+
+priv fn parse_f64_opt(text: str) -> Option<f64> {
+    try {
+        .Some(std.num.parse_f64(text)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn parse_number(text: str) -> Option<ScalarValue> {
+    let clean = text.replace("_", "")
+    let int_value = parse_i64_opt(clean)
+    if int_value is .Some(value) {
+        return .Some(ScalarValue.Int { value })
+    }
+    let float_value = parse_f64_opt(clean)
+    if float_value is .Some(value) {
+        return .Some(ScalarValue.Float { value })
+    }
+    .None
+}
+
+priv fn parse_value_expression(expr: str) -> (ScalarValue, Option<str>) {
+    let text = expr.trim()
+    let n = text.len()
+    if n == 0 {
+        return (ScalarValue.Text { value: text.clone() }, .None)
+    }
+    let first = text.byte(0)
+    if first == 34 || first == 114 {
+        let literal = parse_string_literal(text)
+        if literal is .Some(text_value) {
+            return (ScalarValue.Text { value: text_value }, .None)
+        }
+    }
+    if text == "true" {
+        return (ScalarValue.Bool { value: true }, .None)
+    }
+    if text == "false" {
+        return (ScalarValue.Bool { value: false }, .None)
+    }
+    let number = parse_number(text)
+    if number is .Some(value) {
+        return (value, .None)
+    }
+    if first == 40 {
+        let close = find_matching_paren(text, 0)
+        if close is .Some(end) && end == n - 1 {
+            let inner = text[1..n - 1]
+            return parse_value_expression(inner)
+        }
+    }
+    let paren_pos: Option<u64> = .None
+    for i in 0..n {
+        if text.byte(i) == 40 {
+            paren_pos = .Some(i)
+            break
+        }
+    }
+    if paren_pos is .Some(open_pos) {
+        let close = find_matching_paren(text, open_pos)
+        if close is .Some(end) && end == n - 1 {
+            let prefix = text[0..open_pos].trim()
+            if is_path_text(prefix) {
+                let segments = prefix.split(".")
+                if segments.len() > 0 {
+                    let unit = segments[segments.len() - 1].clone()
+                    let inner = text[open_pos + 1..n - 1]
+                    let inner_args = split_top_level_args(inner)
+                    if inner_args.len() == 1 {
+                        let (value, _) = parse_value_expression(inner_args[0])
+                        return (value, .Some(unit))
+                    }
+                    return (ScalarValue.Text { value: text.clone() }, .None)
+                }
+            }
+        }
+    }
+    if text.byte(n - 1) == 125 {
+        let brace_pos: Option<u64> = .None
+        for i in 0..n {
+            if text.byte(i) == 123 {
+                brace_pos = .Some(i)
+                break
+            }
+        }
+        if brace_pos is .Some(open_pos) {
+            let prefix = text[0..open_pos].trim()
+            if is_path_text(prefix) {
+                let segments = prefix.split(".")
+                if segments.len() > 0 {
+                    let unit = segments[segments.len() - 1].clone()
+                    let inner = text[open_pos + 1..n - 1]
+                    let fields = split_top_level_args(inner)
+                    if fields.len() == 1 {
+                        let field = fields[0].trim()
+                        let colon = std.text.find_sub_in(field, 0, field.len(), ":")
+                        if colon is .Some(pos) {
+                            let value_expr = field[pos + 1..field.len()].trim()
+                            let (value, _) = parse_value_expression(value_expr)
+                            return (value, .Some(unit))
+                        }
+                        let name = field.clone()
+                        return (ScalarValue.Text { value: name }, .Some(unit))
+                    }
+                    return (ScalarValue.Text { value: text.clone() }, .Some(unit))
+                }
+            }
+        }
+    }
+    if is_path_text(text) {
+        let segments = text.split(".")
+        if segments.len() >= 2 {
+            let value = segments[segments.len() - 1].clone()
+            let unit = segments[segments.len() - 2].clone()
+            return (ScalarValue.Text { value }, .Some(unit))
+        }
+        return (ScalarValue.Text { value: text.clone() }, .None)
+    }
+    (ScalarValue.Text { value: text.clone() }, .None)
+}
+
+priv fn parse_call_at(source: str, pos: u64) -> Option<ParsedCall> fails { Error } {
+    let n = source.len()
+    let start = skip_ws(source, pos)
+    if start >= n || !is_ident_start(source.byte(start)) {
+        return .None
+    }
+    let word_end: u64 = start + 1
+    while word_end < n && is_ident_continue(source.byte(word_end)) {
+        word_end += 1
+    }
+    if source[start..word_end] != "decided" {
+        return .None
+    }
+    let p = skip_ws(source, word_end)
+    if p >= n || source.byte(p) != 46 {
+        return .None
+    }
+    p = skip_ws(source, p + 1)
+    if p >= n || !is_ident_start(source.byte(p)) {
+        return .None
+    }
+    let kind_start = p
+    let kind_end: u64 = p + 1
+    while kind_end < n && is_ident_continue(source.byte(kind_end)) {
+        kind_end += 1
+    }
+    let kind_word = source[kind_start..kind_end]
+    let kind: ValueKind = if kind_word == "decided" {
+        .Decided
+    } else if kind_word == "open" {
+        .Open
+    } else if kind_word == "derive" {
+        .Derive
+    } else {
+        return .None
+    }
+    p = skip_ws(source, kind_end)
+    if p >= n || source.byte(p) != 40 {
+        return .None
+    }
+    let open_pos = p
+    let close = find_matching_paren(source, open_pos)
+    if close is .None {
+        return .None
+    }
+    let close_pos = close ?? open_pos
+    let raw_args = source[open_pos + 1..close_pos]
+    let args = split_top_level_args(raw_args)
+    let location = location_at(source, start)
+    if args.len() != 2 {
+        fail Error.Invalid {
+            message: "decided call at line ${location.line} requires exactly two arguments",
+        }
+    }
+    let id_text = args[0].trim()
+    let note_id = parse_string_literal(id_text)
+    if note_id is .None {
+        fail Error.Invalid {
+            message: "first argument to decided call at line ${location.line} must be a string literal",
+        }
+    }
+    let id_value = note_id ?? ""
+    let expression = args[1].clone()
+    .Some(ParsedCall {
+        kind,
+        note_id: id_value,
+        args,
+        expression,
+        start,
+        end: close_pos + 1,
+        line: location.line,
+        column: location.column,
+    })
+}
+
+priv fn parse_let_binding(source: str, after_let: u64) -> Option<Binding> fails { Error } {
+    let n = source.len()
+    let p = skip_ws(source, after_let)
+    if p >= n || !is_ident_start(source.byte(p)) {
+        return .None
+    }
+    let name_start = p
+    let name_end: u64 = p + 1
+    while name_end < n && is_ident_continue(source.byte(name_end)) {
+        name_end += 1
+    }
+    let name = source[name_start..name_end].clone()
+    p = name_end
+    let found_eq: bool = false
+    while p < n && source.byte(p) != 10 {
+        let b = source.byte(p)
+        if b == 61 {
+            let prev: u8 = if p > 0 { source.byte(p - 1) } else { 0 }
+            let next: u8 = if p + 1 < n { source.byte(p + 1) } else { 0 }
+            if next != 61 && next != 62 && prev != 60 && prev != 62 && prev != 33 && prev != 61 {
+                found_eq = true
+                break
+            }
+        }
+        p += 1
+    }
+    if !found_eq {
+        return .None
+    }
+    let call = parse_call_at(source, p + 1)?
+    if call is .Some(parsed) {
+        return .Some(Binding {
+            name,
+            note_id: parsed.note_id.clone(),
+            pos: parsed.start,
+        })
+    }
+    .None
+}
+
+priv fn resolve_upstreams(expression: str, bindings: Vec<Binding>, call_pos: u64) -> Vec<str> {
+    let upstream: Vec<str> = []
+    let n = expression.len()
+    let i: u64 = 0
+    while i < n {
+        let b = expression.byte(i)
+        if b == 47 && i + 1 < n && expression.byte(i + 1) == 47 {
+            i = skip_line_comment(expression, i)
+        } else if b == 34 {
+            i = skip_quoted_string(expression, i)
+        } else if b == 39 {
+            i = skip_char_literal(expression, i)
+        } else if b == 114 {
+            let raw_end = raw_string_end(expression, i)
+            if raw_end is .Some(end) {
+                i = end
+            } else {
+                i += 1
+            }
+        } else if is_ident_start(b) {
+            let word_start = i
+            let word_end: u64 = i + 1
+            while word_end < n && is_ident_continue(expression.byte(word_end)) {
+                word_end += 1
+            }
+            let word = expression[word_start..word_end]
+            for back in 0..bindings.len() {
+                let idx = bindings.len() - 1 - back
+                let binding = bindings[idx]
+                if binding.pos < call_pos && binding.name == word {
+                    if !upstream.contains(binding.note_id) {
+                        upstream.push(binding.note_id.clone())
+                    }
+                    break
+                }
+            }
+            i = word_end
+        } else {
+            i += 1
+        }
+    }
+    upstream
+}
+
+priv fn leading_number(text: str) -> str {
+    let s = text.trim()
+    let n = s.len()
+    let end: u64 = 0
+    while end < n {
+        let b = s.byte(end)
+        if is_ident_continue(b) || b == 46 || b == 45 || b == 43 {
+            end += 1
+        } else {
+            break
+        }
+    }
+    s[0..end].clone()
+}
+
+priv fn parse_admissible_line(line: str, file: str, line_no: u64) -> Option<AdmissibleRange> {
+    let trimmed = line.trim()
+    if trimmed.starts_with("//") {
+        return .None
+    }
+    let rest = trimmed.clone()
+    if rest.starts_with("pub ") {
+        rest = rest[4..rest.len()].clone()
+    }
+    if !rest.starts_with("type ") {
+        return .None
+    }
+    let after_type = rest[5..rest.len()].clone()
+    let where_marker = " where self "
+    let where_pos = std.text.find_sub_in(after_type, 0, after_type.len(), where_marker)
+    if where_pos is .None {
+        return .None
+    }
+    let wpos = where_pos ?? 0
+    let head = after_type[0..wpos].trim()
+    let eq = std.text.find_sub_in(head, 0, head.len(), "=")
+    if eq is .None {
+        return .None
+    }
+    let epos = eq ?? 0
+    let unit = head[0..epos].trim()
+    if unit.len() == 0 || !is_path_text(unit) {
+        return .None
+    }
+    let after_where = after_type[wpos + where_marker.len()..].trim()
+    if !after_where.starts_with(">=") {
+        return .None
+    }
+    let bound_text = after_where[2..after_where.len()].trim()
+    let and_pos = std.text.find_sub_in(bound_text, 0, bound_text.len(), "&&")
+    if and_pos is .None {
+        return .None
+    }
+    let apos = and_pos ?? 0
+    let min_text = leading_number(bound_text[0..apos])
+    let max_part = bound_text[apos + 2..bound_text.len()].trim()
+    if max_part.starts_with("self ") {
+        max_part = max_part[5..max_part.len()].trim()
+    }
+    if !max_part.starts_with("<=") {
+        return .None
+    }
+    let max_text = leading_number(max_part[2..max_part.len()])
+    let min_value = parse_f64_opt(min_text)
+    if min_value is .None {
+        return .None
+    }
+    let max_value = parse_f64_opt(max_text)
+    if max_value is .None {
+        return .None
+    }
+    .Some(AdmissibleRange {
+        unit: unit.clone(),
+        min: min_value ?? 0.0,
+        max: max_value ?? 0.0,
+        file: file.clone(),
+        line: line_no,
+    })
+}
+
+priv struct FileScan {
+    sites: Vec<ScannedSite>,
+    admissible: Vec<AdmissibleRange>,
+}
+
+priv fn scan_file(source: str, file: str) -> FileScan fails { Error } {
+    let sites: Vec<ScannedSite> = []
+    let bindings: Vec<Binding> = []
+    let admissible: Vec<AdmissibleRange> = []
+    let lines = source.lines()
+    for idx in 0..lines.len() {
+        let line = lines[idx]
+        let range = parse_admissible_line(line, file, idx + 1)
+        if range is .Some(found) {
+            admissible.push(found)
+        }
+    }
+    let n = source.len()
+    let i: u64 = 0
+    while i < n {
+        let b = source.byte(i)
+        if b == 47 && i + 1 < n && source.byte(i + 1) == 47 {
+            i = skip_line_comment(source, i)
+        } else if b == 34 {
+            i = skip_quoted_string(source, i)
+        } else if b == 39 {
+            i = skip_char_literal(source, i)
+        } else if b == 114 {
+            let raw_end = raw_string_end(source, i)
+            if raw_end is .Some(end) {
+                i = end
+            } else {
+                i += 1
+            }
+        } else if is_ident_start(b) {
+            let word_start = i
+            let word_end: u64 = i + 1
+            while word_end < n && is_ident_continue(source.byte(word_end)) {
+                word_end += 1
+            }
+            let word = source[word_start..word_end]
+            if word == "let" {
+                let binding = parse_let_binding(source, word_end)?
+                if binding is .Some(found) {
+                    bindings.push(found)
+                }
+                i = word_end
+            } else if word == "decided" {
+                let call = parse_call_at(source, word_start)?
+                if call is .Some(parsed) {
+                    let expression = parsed.expression.clone()
+                    let value: ScalarValue = .Null
+                    let unit: Option<str> = .None
+                    let upstream: Vec<str> = []
+                    if parsed.kind == .Decided || parsed.kind == .Open {
+                        let (parsed_value, parsed_unit) = parse_value_expression(expression)
+                        value = parsed_value
+                        unit = parsed_unit
+                    } else {
+                        value = ScalarValue.Text { value: expression.clone() }
+                        upstream = resolve_upstreams(expression, bindings, parsed.start)
+                    }
+                    sites.push(ScannedSite {
+                        note_id: parsed.note_id.clone(),
+                        kind: parsed.kind,
+                        file: file.clone(),
+                        line: parsed.line,
+                        column: parsed.column,
+                        arguments: parsed.args,
+                        expression,
+                        value,
+                        unit,
+                        upstream,
+                    })
+                    i = parsed.end
+                } else {
+                    i = word_end
+                }
+            } else {
+                i = word_end
+            }
+        } else {
+            i += 1
+        }
+    }
+    FileScan { sites, admissible }
+}
+
+priv fn should_skip_dir(name: str, relative: str) -> bool {
+    if name.starts_with(".") {
+        return true
+    }
+    if name == "target"
+        || name == "worktrees"
+        || name == "plans"
+        || name == "vendor"
+        || name == "node_modules"
+        || name == "dist"
+        || name == "out"
+    {
+        return true
+    }
+    if name == "blood" && relative == "blood" {
+        return true
+    }
+    false
+}
+
+priv fn collect_blood_files(
+    dir: str,
+    relative: str,
+    mut out: Vec<str>,
+) needs { std.sys.Fs } fails { Error } {
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to list source directory ($kind)" },
+    }
+    for entry in entries {
+        if entry.kind == std.sys.FileKind.Symlink {
+            continue
+        }
+        let name = entry.name
+        let child_rel = if relative.len() == 0 {
+            let s = ""
+            s.push(name)
+            s
+        } else {
+            let s = relative.clone()
+            s.push("/")
+            s.push(name)
+            s
+        }
+        let child_abs = std.path.join(dir, name)
+        if entry.kind == std.sys.FileKind.Dir {
+            if should_skip_dir(name, child_rel) {
+                continue
+            }
+            collect_blood_files(child_abs, child_rel, mut out)?
+        } else if entry.kind == std.sys.FileKind.File {
+            if name.ends_with(".blood") && !name.ends_with("_tests.blood") {
+                out.push(child_rel)
+            }
+        }
+    }
+}
+
+priv fn check_duplicate_admissible(ranges: Vec<AdmissibleRange>) fails { Error } {
+    let seen: Map<str, AdmissibleRange> = Map.new()
+    for range in ranges {
+        let existing = seen.get_cloned_str(range.unit)
+        if existing is .Some(first) {
+            fail Error.DuplicateAdmissible {
+                unit: range.unit.clone(),
+                first_file: first.file.clone(),
+                first_line: first.line,
+                second_file: range.file.clone(),
+                second_line: range.line,
+            }
+        }
+        seen.insert(range.unit.clone(), range.clone())
+    }
+}
+
+pub fn scan_sources(root: str) -> Scan needs { std.sys.Fs } fails { Error } {
+    let files: Vec<str> = []
+    let root_stat = try { std.sys.Fs.stat(root)? } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to stat scan root ($kind)" },
+    }
+    let base_for_join = root
+    if root_stat.kind == std.sys.FileKind.File || root_stat.kind == std.sys.FileKind.Symlink {
+        let name = std.path.file_name_view(root)
+        if name is .Some(view_name) {
+            files.push(view_name.to_owned())
+        } else {
+            files.push(root.clone())
+        }
+    } else if root_stat.kind == std.sys.FileKind.Dir {
+        collect_blood_files(root, "", mut files)?
+        files.sort()
+    }
+    let sites: Vec<ScannedSite> = []
+    let admissible: Vec<AdmissibleRange> = []
+    for rel in move files {
+        let abs = if root_stat.kind == std.sys.FileKind.File || root_stat.kind == std.sys.FileKind.Symlink {
+            root.clone()
+        } else {
+            std.path.join(base_for_join, rel)
+        }
+        let source = try { std.sys.Fs.read_text(abs)? } catch {
+            std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to read source file ($kind)" },
+            _ => fail Error.Parse {
+                note: rel.clone(),
+                line: 0,
+                message: "source file is not valid UTF-8",
+            },
+        }
+        let display = if root_stat.kind == std.sys.FileKind.File || root_stat.kind == std.sys.FileKind.Symlink {
+            rel
+        } else {
+            let s = rel.replace("\\", "/")
+            s
+        }
+        let file_scan = scan_file(source, display)?
+        let FileScan { sites: file_sites, admissible: file_ranges } = move file_scan
+        for site in move file_sites {
+            sites.push(site)
+        }
+        for range in move file_ranges {
+            admissible.push(range)
+        }
+    }
+    check_duplicate_admissible(admissible.clone())?
+    Scan { sites, admissible }
+}

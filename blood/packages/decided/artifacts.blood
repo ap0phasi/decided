@@ -1,0 +1,396 @@
+namespace decided
+
+@derive(Show, Eq)
+priv struct ArtEdge {
+    from_id: str,
+    to_id: str,
+    kind: str,
+    origin: str,
+    file: Option<str>,
+    line: Option<u64>,
+}
+
+priv fn art_site_before(left: ScannedSite, right: ScannedSite) -> bool {
+    if left.file != right.file {
+        return left.file < right.file
+    }
+    if left.line != right.line {
+        return left.line < right.line
+    }
+    if left.column != right.column {
+        return left.column < right.column
+    }
+    left.note_id < right.note_id
+}
+
+priv fn art_sorted_sites(sites: Vec<ScannedSite>) -> Vec<ScannedSite> {
+    let out: Vec<ScannedSite> = []
+    for site in sites {
+        let item = site.clone()
+        let idx = out.len()
+        let placed = false
+        for i in 0..out.len() {
+            if !placed && art_site_before(item, out[i]) {
+                idx = i
+                placed = true
+            }
+        }
+        out.push(item.clone())
+        let k = out.len() - 1
+        while k > idx {
+            out[k] = out[k - 1].clone()
+            k -= 1
+        }
+        out[idx] = item
+    }
+    out
+}
+
+priv fn art_range_before(left: AdmissibleRange, right: AdmissibleRange) -> bool {
+    if left.unit != right.unit {
+        return left.unit < right.unit
+    }
+    if left.file != right.file {
+        return left.file < right.file
+    }
+    left.line < right.line
+}
+
+priv fn art_sorted_ranges(ranges: Vec<AdmissibleRange>) -> Vec<AdmissibleRange> {
+    let out: Vec<AdmissibleRange> = []
+    for range in ranges {
+        let item = range.clone()
+        let idx = out.len()
+        let placed = false
+        for i in 0..out.len() {
+            if !placed && art_range_before(item, out[i]) {
+                idx = i
+                placed = true
+            }
+        }
+        out.push(item.clone())
+        let k = out.len() - 1
+        while k > idx {
+            out[k] = out[k - 1].clone()
+            k -= 1
+        }
+        out[idx] = item
+    }
+    out
+}
+
+priv fn art_opt_str_less(left: Option<str>, right: Option<str>) -> bool {
+    if left is .None {
+        return right is .Some
+    }
+    if right is .None {
+        return false
+    }
+    let a = left ?? ""
+    let b = right ?? ""
+    a < b
+}
+
+priv fn art_opt_u64_less(left: Option<u64>, right: Option<u64>) -> bool {
+    if left is .None {
+        return right is .Some
+    }
+    if right is .None {
+        return false
+    }
+    let a = left ?? 0
+    let b = right ?? 0
+    a < b
+}
+
+priv fn art_edge_before(left: ArtEdge, right: ArtEdge) -> bool {
+    if left.from_id != right.from_id {
+        return left.from_id < right.from_id
+    }
+    if left.to_id != right.to_id {
+        return left.to_id < right.to_id
+    }
+    if left.kind != right.kind {
+        return left.kind < right.kind
+    }
+    if left.origin != right.origin {
+        return left.origin < right.origin
+    }
+    if !art_edges_file_equal(left, right) {
+        return art_opt_str_less(left.file, right.file)
+    }
+    art_opt_u64_less(left.line, right.line)
+}
+
+priv fn art_edges_file_equal(left: ArtEdge, right: ArtEdge) -> bool {
+    if left.file is .None {
+        return right.file is .None
+    }
+    if right.file is .None {
+        return false
+    }
+    let a = left.file ?? ""
+    let b = right.file ?? ""
+    a == b
+}
+
+priv fn art_sorted_edges(edges: Vec<ArtEdge>) -> Vec<ArtEdge> {
+    let sorted: Vec<ArtEdge> = []
+    for edge in edges {
+        let item = edge.clone()
+        let idx = sorted.len()
+        let placed = false
+        for i in 0..sorted.len() {
+            if !placed && art_edge_before(item, sorted[i]) {
+                idx = i
+                placed = true
+            }
+        }
+        sorted.push(item.clone())
+        let k = sorted.len() - 1
+        while k > idx {
+            sorted[k] = sorted[k - 1].clone()
+            k -= 1
+        }
+        sorted[idx] = item
+    }
+    let out: Vec<ArtEdge> = []
+    for edge in move sorted {
+        if out.len() == 0 || out[out.len() - 1] != edge.clone() {
+            out.push(edge)
+        }
+    }
+    out
+}
+
+priv fn art_write_scalar(mut w: std.json.Writer, value: ScalarValue) {
+    match value {
+        .Null => w.null(),
+        .Bool { value: flag } => w.bool(flag),
+        .Int { value: number } => w.i64(number),
+        .Float { value: number } => w.f64(number),
+        .Text { value: text } => w.str(text.clone()),
+    }
+}
+
+priv fn art_write_code_site(mut w: std.json.Writer, file: str, line: u64, column: u64) {
+    w.begin_object()
+    w.field_str("file", file)
+    w.field_u64("line", line)
+    w.field_u64("column", column)
+    w.end_object()
+}
+
+priv fn art_write_admissible_ranges(mut w: std.json.Writer, scan: Scan) {
+    let ranges = art_sorted_ranges(scan.admissible)
+    if ranges.len() == 0 {
+        return
+    }
+    w.key("admissible_ranges")
+    w.begin_array()
+    for range in ranges {
+        w.begin_object()
+        w.field_str("unit", range.unit.clone())
+        w.field_f64("min", range.min)
+        w.field_f64("max", range.max)
+        w.key("code_site")
+        art_write_code_site(mut w, range.file.clone(), range.line, 1)
+        w.end_object()
+    }
+    w.end_array()
+}
+
+pub fn manifest_json(scan: Scan) -> str {
+    let sites = art_sorted_sites(scan.sites)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("schema", "decided.manifest.v1")
+    w.key("entries")
+    w.begin_array()
+    for site in sites {
+        w.begin_object()
+        w.field_str("id", site.note_id.clone())
+        w.field_str("kind", ValueKind.as_str(site.kind))
+        w.key("value")
+        art_write_scalar(mut w, site.value.clone())
+        if site.unit is .Some(unit) {
+            w.field_str("unit", unit.clone())
+        } else {
+            w.field_null("unit")
+        }
+        w.key("code_site")
+        art_write_code_site(mut w, site.file.clone(), site.line, site.column)
+        w.field_str("expression", site.expression.clone())
+        w.key("arguments")
+        w.begin_array()
+        for arg in site.arguments {
+            w.str(arg)
+        }
+        w.end_array()
+        w.key("upstream")
+        w.begin_array()
+        for upstream in site.upstream {
+            w.str(upstream)
+        }
+        w.end_array()
+        w.end_object()
+    }
+    w.end_array()
+    art_write_admissible_ranges(mut w, scan)
+    w.end_object()
+    let raw = w.finish()
+    let pretty = std.json.format_pretty(raw) ?? raw
+    pretty.push("\n")
+    pretty
+}
+
+priv fn art_write_edge(mut w: std.json.Writer, edge: ArtEdge) {
+    w.begin_object()
+    w.field_str("from", edge.from_id.clone())
+    w.field_str("to", edge.to_id.clone())
+    w.field_str("kind", edge.kind.clone())
+    w.field_str("origin", edge.origin.clone())
+    if edge.file is .Some(file) {
+        w.field_str("file", file.clone())
+    } else {
+        w.field_null("file")
+    }
+    if edge.line is .Some(line) {
+        w.field_u64("line", line)
+    } else {
+        w.field_null("line")
+    }
+    w.end_object()
+}
+
+pub fn graph_json(wiki: Wiki, scan: Scan) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("schema", "decided.graph.v1")
+    w.key("nodes")
+    w.begin_array()
+    for note_id in wiki.ids {
+        let note_opt = wiki.get(note_id)
+        let site_opt: Option<ScannedSite> = .None
+        for site in scan.sites {
+            if site_opt is .None && site.note_id == note_id {
+                site_opt = .Some(site.clone())
+            }
+        }
+        w.begin_object()
+        w.field_str("id", note_id.clone())
+        if site_opt is .Some(site) {
+            w.field_str("value_kind", ValueKind.as_str(site.kind))
+            w.key("code_site")
+            art_write_code_site(mut w, site.file.clone(), site.line, site.column)
+        } else {
+            w.field_null("value_kind")
+            w.field_null("code_site")
+        }
+        let proofs: Vec<ProofBlock> = match note_opt {
+            .Some(note) => note.proof_blocks.clone(),
+            .None => [],
+        }
+        if proofs.len() > 0 {
+            w.key("proof_obligations")
+            w.begin_array()
+            for block in proofs {
+                w.begin_object()
+                w.field_str("check", block.name.clone())
+                w.field_str("component", block.component.clone())
+                w.field_str("harness", block.harness.clone())
+                w.key("sources")
+                w.begin_array()
+                for source in block.sources {
+                    w.str(source)
+                }
+                w.end_array()
+                w.field_str("command", block.command.clone())
+                w.field_u64("line", block.line)
+                w.end_object()
+            }
+            w.end_array()
+        }
+        w.end_object()
+    }
+    w.end_array()
+
+    let edges: Vec<ArtEdge> = []
+    for note_id in wiki.ids {
+        let note_opt = wiki.get(note_id)
+        if note_opt is .Some(note) {
+            for link in note.mentions {
+                edges.push(ArtEdge {
+                    from_id: note_id.clone(),
+                    to_id: link.target.clone(),
+                    kind: "mention",
+                    origin: "wiki",
+                    file: .None,
+                    line: .Some(link.line),
+                })
+            }
+            for link in note.justifications {
+                edges.push(ArtEdge {
+                    from_id: note_id.clone(),
+                    to_id: link.target.clone(),
+                    kind: "justification",
+                    origin: "wiki",
+                    file: .None,
+                    line: .Some(link.line),
+                })
+            }
+            for substitution in note.substitutions {
+                edges.push(ArtEdge {
+                    from_id: note_id.clone(),
+                    to_id: substitution.id.clone(),
+                    kind: "prose substitution",
+                    origin: "wiki",
+                    file: .None,
+                    line: .Some(substitution.line),
+                })
+            }
+            for block in note.sql_blocks {
+                for parameter in block.parameters {
+                    if parameter.name == "as_of" {
+                        continue
+                    }
+                    edges.push(ArtEdge {
+                        from_id: note_id.clone(),
+                        to_id: parameter.name.clone(),
+                        kind: "SQL parameter",
+                        origin: "wiki",
+                        file: .None,
+                        line: .Some(parameter.line),
+                    })
+                }
+            }
+        }
+    }
+    for site in scan.sites {
+        if site.kind == ValueKind.Derive {
+            for upstream in site.upstream {
+                edges.push(ArtEdge {
+                    from_id: upstream.clone(),
+                    to_id: site.note_id.clone(),
+                    kind: "data_flow",
+                    origin: "code",
+                    file: .Some(site.file.clone()),
+                    line: .Some(site.line),
+                })
+            }
+        }
+    }
+    let sorted_edges = art_sorted_edges(edges)
+    w.key("edges")
+    w.begin_array()
+    for edge in sorted_edges {
+        art_write_edge(mut w, edge)
+    }
+    w.end_array()
+    art_write_admissible_ranges(mut w, scan)
+    w.end_object()
+    let raw = w.finish()
+    let pretty = std.json.format_pretty(raw) ?? raw
+    pretty.push("\n")
+    pretty
+}

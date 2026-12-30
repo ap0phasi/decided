@@ -1,0 +1,71 @@
+namespace decided
+
+priv fn ledger_sample(id: str, detail: Option<str>) -> LedgerRow {
+    LedgerRow {
+        run_timestamp: "2026-12-28T00:00:00Z",
+        run_id: "run-1",
+        note_id: id.clone(),
+        check_id: "check-a",
+        query_kind: "check",
+        result_status: "PASS",
+        detail: detail.clone(),
+        decision_status: .Some("OK"),
+        git_commit: "abc123",
+        data_snapshot: "sha256:snap",
+    }
+}
+
+test "appends and reads jsonl ledger rows" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-ledger")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let path = std.path.join(root, "plans/nested/ledger.jsonl")
+
+        let missing = decided.read_ledger(path)?
+        assert missing.len() == 0
+
+        let first: Vec<LedgerRow> = []
+        first.push(ledger_sample("a", .None))
+        decided.append_ledger(path, first)?
+
+        let second: Vec<LedgerRow> = []
+        second.push(ledger_sample("b", .Some("boom")))
+        decided.append_ledger(path, second)?
+
+        let text = std.sys.Fs.read_text(path)?
+        assert text.ends_with("\n")
+        assert text.contains("\"detail\":null")
+        assert text.contains("\"decision_status\":\"OK\"")
+        let lines = text.lines()
+        assert lines.len() == 2
+
+        let rows = decided.read_ledger(path)?
+        assert rows.len() == 2
+        assert rows[0].note_id == "a"
+        assert rows[0].detail is .None
+        assert rows[0].decision_status == .Some("OK")
+        assert rows[0].git_commit == "abc123"
+        assert rows[0].data_snapshot == "sha256:snap"
+        assert rows[1].note_id == "b"
+        assert rows[1].detail == .Some("boom")
+        assert rows[1].check_id == "check-a"
+        assert rows[1].query_kind == "check"
+        assert rows[1].result_status == "PASS"
+    }
+}
+
+test "read_ledger reports malformed lines" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-ledger-bad")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let path = std.path.join(root, "ledger.jsonl")
+        std.sys.write_text(path, "not json\n")?
+        let result = try decided.read_ledger(path)
+        assert result.is_err()
+        std.sys.write_text(path, "\n\n")?
+        let blank = decided.read_ledger(path)?
+        assert blank.len() == 0
+    }
+}

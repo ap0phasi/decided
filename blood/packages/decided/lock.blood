@@ -1,0 +1,470 @@
+namespace decided
+
+pub const LOCK_FILE_SCHEMA: str = "decided.acceptance-locks.v1"
+pub const SHA256_SCHEME: str = "sha256:"
+pub const DEFAULT_LOCK_FILE_NAME: str = "acceptance-locks.json"
+pub const DEFAULT_ARTIFACT_ROOT: str = "plans/decided-mvp/build"
+
+pub fn default_lock_path() -> str {
+    std.path.join(DEFAULT_ARTIFACT_ROOT, DEFAULT_LOCK_FILE_NAME)
+}
+
+pub fn lock_path(artifact_root: str) -> str {
+    std.path.join(artifact_root, DEFAULT_LOCK_FILE_NAME)
+}
+
+pub fn sha256_digest_bytes(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    let hex = std.enc.hex_32(digest)
+    let out = SHA256_SCHEME
+    out.push(hex)
+    out
+}
+
+pub fn sha256_digest_str(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    sha256_digest_bytes(bytes)
+}
+
+pub fn hash_note_content(content: str) -> str {
+    sha256_digest_str(content)
+}
+
+pub fn hash_code_value(code_value: str) -> str {
+    sha256_digest_str(code_value)
+}
+
+pub fn append_field(mut out: std.bytes.Bytes, name: str, value: [u8]) {
+    out.push_str(name)
+    out.push_byte(61)
+    out.push_u64_be(value.len())
+    out.push_byte(58)
+    out.push_bytes(value)
+    out.push_byte(10)
+}
+
+priv fn append_field_str(mut out: std.bytes.Bytes, name: str, value: str) {
+    append_field(mut out, name, std.bytes.of_str(value))
+}
+
+@derive(Show, Eq)
+pub struct DependencyHash {
+    pub id: str,
+    pub hash: str,
+}
+
+priv fn sorted_deps(deps: Vec<DependencyHash>) -> Vec<DependencyHash> {
+    let out: Vec<DependencyHash> = []
+    for dep in deps {
+        let item = dep.clone()
+        let idx: u64 = 0
+        let placed: bool = false
+        for i in 0..out.len() {
+            if !placed && out[i].id > item.id {
+                idx = i
+                placed = true
+            }
+        }
+        if !placed {
+            idx = out.len()
+        }
+        out.push(item.clone())
+        let k = out.len() - 1
+        while k > idx {
+            out[k] = out[k - 1].clone()
+            k -= 1
+        }
+        out[idx] = item
+    }
+    out
+}
+
+@derive(Show, Eq)
+pub struct AcceptanceLock {
+    pub note_hash: str,
+    pub value_hash: str,
+    pub dependency_hashes: Vec<DependencyHash>,
+    pub hash: str,
+}
+
+priv fn combined_lock_hash(
+    note_hash: str,
+    value_hash: str,
+    dependency_hashes: Vec<DependencyHash>,
+) -> str {
+    let sorted = sorted_deps(dependency_hashes)
+    let payload = std.bytes.Bytes.new()
+    append_field_str(mut payload, "schema", "decided.acceptance-lock.v1")
+    append_field_str(mut payload, "note_hash", note_hash)
+    append_field_str(mut payload, "value_hash", value_hash)
+    for dep in sorted {
+        append_field_str(mut payload, "dependency_id", dep.id)
+        append_field_str(mut payload, "dependency_hash", dep.hash)
+    }
+    sha256_digest_bytes(payload.view_of())
+}
+
+pub fn AcceptanceLock.compute(
+    note_content: str,
+    code_value: str,
+    dependency_hashes: Vec<DependencyHash>,
+) -> AcceptanceLock {
+    let sorted = sorted_deps(dependency_hashes)
+    let note_hash = hash_note_content(note_content)
+    let value_hash = hash_code_value(code_value)
+    let hash = combined_lock_hash(note_hash, value_hash, sorted)
+    AcceptanceLock {
+        note_hash,
+        value_hash,
+        dependency_hashes: sorted,
+        hash,
+    }
+}
+
+pub fn AcceptanceLock.recomputed_hash(lock: AcceptanceLock) -> str {
+    combined_lock_hash(lock.note_hash, lock.value_hash, lock.dependency_hashes)
+}
+
+@derive(Show, Eq)
+pub struct LockDiff {
+    pub note_changed: bool,
+    pub value_changed: bool,
+    pub dependency_changes: Vec<str>,
+    pub combined_hash_changed: bool,
+}
+
+pub fn LockDiff.is_match(diff: LockDiff) -> bool {
+    !diff.note_changed
+        && !diff.value_changed
+        && diff.dependency_changes.len() == 0
+        && !diff.combined_hash_changed
+}
+
+pub fn LockDiff.has_content_change(diff: LockDiff) -> bool {
+    diff.note_changed || diff.value_changed || diff.dependency_changes.len() > 0
+}
+
+priv fn option_str_eq(a: Option<str>, b: Option<str>) -> bool {
+    if a.is_none() {
+        b.is_none()
+    } else if b.is_none() {
+        false
+    } else {
+        let av = a ?? ""
+        let bv = b ?? ""
+        av == bv
+    }
+}
+
+pub fn AcceptanceLock.diff(accepted: AcceptanceLock, current: AcceptanceLock) -> LockDiff {
+    let left: Map<str, str> = Map.new()
+    for dep in accepted.dependency_hashes {
+        left.insert(dep.id.clone(), dep.hash.clone())
+    }
+    let right: Map<str, str> = Map.new()
+    for dep in current.dependency_hashes {
+        right.insert(dep.id.clone(), dep.hash.clone())
+    }
+    let ids: Vec<str> = []
+    for id in left.keys() {
+        ids.push(id.clone())
+    }
+    for id in right.keys() {
+        if !ids.contains(id) {
+            ids.push(id.clone())
+        }
+    }
+    ids.sort()
+    let changes: Vec<str> = []
+    for id in ids {
+        let left_hash = left.get_cloned_str(id)
+        let right_hash = right.get_cloned_str(id)
+        if !option_str_eq(left_hash, right_hash) {
+            changes.push(id.clone())
+        }
+    }
+    LockDiff {
+        note_changed: accepted.note_hash != current.note_hash,
+        value_changed: accepted.value_hash != current.value_hash,
+        dependency_changes: changes,
+        combined_hash_changed: accepted.hash != current.hash,
+    }
+}
+
+pub fn AcceptanceLock.matches(accepted: AcceptanceLock, current: AcceptanceLock) -> bool {
+    LockDiff.is_match(AcceptanceLock.diff(accepted, current))
+}
+
+pub struct AcceptanceMetadata {
+    pub accepted_at: Option<str>,
+    pub accepted_by: Option<str>,
+}
+
+pub fn AcceptanceMetadata.new() -> AcceptanceMetadata {
+    AcceptanceMetadata { accepted_at: .None, accepted_by: .None }
+}
+
+pub struct AcceptanceRecord {
+    pub lock: AcceptanceLock,
+    pub metadata: AcceptanceMetadata,
+}
+
+pub struct LockFile {
+    pub schema: str,
+    pub records: Map<str, AcceptanceRecord>,
+}
+
+pub fn LockFile.new() -> LockFile {
+    LockFile { schema: LOCK_FILE_SCHEMA.clone(), records: Map.new<str, AcceptanceRecord>() }
+}
+
+pub fn LockFile.insert_record(
+    mut lock_file: LockFile,
+    id: str,
+    lock: AcceptanceLock,
+    metadata: AcceptanceMetadata,
+) {
+    lock_file.records.insert(id.clone(), AcceptanceRecord { lock: lock.clone(), metadata: metadata.clone() })
+}
+
+pub fn LockFile.accept(
+    move lock_file: LockFile,
+    id: str,
+    lock: AcceptanceLock,
+    metadata: AcceptanceMetadata,
+) -> LockFile {
+    lock_file.records.insert(id.clone(), AcceptanceRecord { lock: lock.clone(), metadata: metadata.clone() })
+    lock_file
+}
+
+pub fn LockFile.record(lock_file: LockFile, id: str) -> Option<AcceptanceRecord> {
+    lock_file.records.get_cloned_str(id)
+}
+
+priv fn object_field(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    match value {
+        .Object { keys, values } => {
+            let count = std.num.min(keys.len(), values.len())
+            for i in 0..count {
+                if keys[i] == key {
+                    return .Some(values[i].clone())
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn object_str_field(value: std.json.Value, key: str) -> Option<str> {
+    let field = object_field(value, key)
+    if field is .Some(found) {
+        match found {
+            .Str { value } => return .Some(value.clone()),
+            _ => return .None,
+        }
+    }
+    .None
+}
+
+priv fn lock_to_json_value(lock: AcceptanceLock) -> std.json.Value {
+    let deps = sorted_deps(lock.dependency_hashes)
+    let dep_obj = std.json.object()
+    for dep in deps {
+        dep_obj.push(dep.id.clone(), std.json.Value.Str { value: dep.hash.clone() })
+    }
+    let lock_obj = std.json.object()
+    lock_obj.push("note_hash", std.json.Value.Str { value: lock.note_hash.clone() })
+    lock_obj.push("value_hash", std.json.Value.Str { value: lock.value_hash.clone() })
+    lock_obj.push("dependency_hashes", dep_obj.finish())
+    lock_obj.push("hash", std.json.Value.Str { value: lock.hash.clone() })
+    lock_obj.finish()
+}
+
+priv fn record_to_json_value(record: AcceptanceRecord) -> std.json.Value {
+    let rec_obj = std.json.object()
+    rec_obj.push("lock", lock_to_json_value(record.lock.clone()))
+    if record.metadata.accepted_at is .Some(at) {
+        rec_obj.push("accepted_at", std.json.Value.Str { value: at.clone() })
+    }
+    if record.metadata.accepted_by is .Some(by) {
+        rec_obj.push("accepted_by", std.json.Value.Str { value: by.clone() })
+    }
+    rec_obj.finish()
+}
+
+pub fn LockFile.to_json(lock_file: LockFile) -> str {
+    let root = std.json.object()
+    root.push("schema", std.json.Value.Str { value: lock_file.schema.clone() })
+    let records_obj = std.json.object()
+    let ids = lock_file.records.keys()
+    ids.sort()
+    for id in ids {
+        let record = lock_file.records.get_cloned_str(id)
+        if record is .Some(found) {
+            records_obj.push(id.clone(), record_to_json_value(found))
+        }
+    }
+    root.push("records", records_obj.finish())
+    render_pretty(root.finish())
+}
+
+priv fn parse_dependency_hashes(value: std.json.Value) -> Vec<DependencyHash> fails { Error } {
+    let deps: Vec<DependencyHash> = []
+    match value {
+        .Null => {},
+        .Object { keys, values } => {
+            let count = std.num.min(keys.len(), values.len())
+            for i in 0..count {
+                let id = keys[i].clone()
+                match values[i] {
+                    .Str { value: hash } => {
+                        deps.push(DependencyHash { id, hash: hash.clone() })
+                    },
+                    _ => fail Error.MalformedLock {
+                        message: "dependency hash value must be a string",
+                    },
+                }
+            }
+        },
+        _ => fail Error.MalformedLock { message: "dependency_hashes must be an object" },
+    }
+    sorted_deps(deps)
+}
+
+priv fn parse_lock_value(value: std.json.Value) -> AcceptanceLock fails { Error } {
+    match value {
+        .Object { .. } => {}
+        _ => fail Error.MalformedLock { message: "lock must be an object" },
+    }
+    let note_hash = object_str_field(value, "note_hash")
+    if note_hash is .None {
+        fail Error.MalformedLock { message: "lock is missing string note_hash" }
+    }
+    let value_hash = object_str_field(value, "value_hash")
+    if value_hash is .None {
+        fail Error.MalformedLock { message: "lock is missing string value_hash" }
+    }
+    let hash = object_str_field(value, "hash")
+    if hash is .None {
+        fail Error.MalformedLock { message: "lock is missing string hash" }
+    }
+    let dependency_hashes: Vec<DependencyHash> = []
+    match object_field(value, "dependency_hashes") {
+        .None => {},
+        .Some(dep_value) => {
+            dependency_hashes = parse_dependency_hashes(dep_value)?
+        },
+    }
+    AcceptanceLock {
+        note_hash: note_hash ?? "",
+        value_hash: value_hash ?? "",
+        dependency_hashes,
+        hash: hash ?? "",
+    }
+}
+
+priv fn parse_optional_metadata_str(value: std.json.Value, key: str) -> Option<str> fails { Error } {
+    match object_field(value, key) {
+        .None => .None,
+        .Some(field) => match field {
+            .Null => .None,
+            .Str { value } => .Some(value.clone()),
+            _ => fail Error.MalformedLock { message: "acceptance metadata must be a string" },
+        },
+    }
+}
+
+priv fn parse_record_value(value: std.json.Value) -> AcceptanceRecord fails { Error } {
+    match value {
+        .Object { .. } => {}
+        _ => fail Error.MalformedLock { message: "acceptance record must be an object" },
+    }
+    let lock_field = object_field(value, "lock")
+    if lock_field is .None {
+        fail Error.MalformedLock { message: "acceptance record is missing lock" }
+    }
+    let lock = parse_lock_value(lock_field ?? std.json.Value.Null)?
+    let accepted_at = parse_optional_metadata_str(value, "accepted_at")?
+    let accepted_by = parse_optional_metadata_str(value, "accepted_by")?
+    AcceptanceRecord {
+        lock,
+        metadata: AcceptanceMetadata { accepted_at, accepted_by },
+    }
+}
+
+pub fn LockFile.from_json(json: str) -> LockFile fails { Error } {
+    let parsed = try { std.json.Value.parse(json)? } catch {
+        std.json.Bad { .. } => fail Error.MalformedLock { message: "invalid JSON" },
+    }
+    match parsed {
+        .Object { .. } => {}
+        _ => fail Error.MalformedLock { message: "lock file root must be an object" },
+    }
+    let schema = object_str_field(parsed, "schema")
+    if schema is .None {
+        fail Error.MalformedLock { message: "lock file is missing schema" }
+    }
+    let schema_value = schema ?? ""
+    if schema_value != LOCK_FILE_SCHEMA {
+        fail Error.UnsupportedSchema { found: schema_value }
+    }
+    let records: Map<str, AcceptanceRecord> = Map.new()
+    match object_field(parsed, "records") {
+        .None => {},
+        .Some(records_value) => match records_value {
+            .Object { keys, values } => {
+                let count = std.num.min(keys.len(), values.len())
+                for i in 0..count {
+                    let id = keys[i].clone()
+                    let record = parse_record_value(values[i].clone())?
+                    records.insert(id, record)
+                }
+            },
+            .Null => {},
+            _ => fail Error.MalformedLock { message: "records must be an object" },
+        },
+    }
+    LockFile { schema: schema_value, records }
+}
+
+pub fn load_lock_file(path: str) -> LockFile needs { std.sys.Fs } fails { Error } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to read lock file ($kind)" },
+        _ => fail Error.MalformedLock { message: "lock file is not valid UTF-8" },
+    }
+    LockFile.from_json(text)?
+}
+
+pub fn load_lock_file_or_default(path: str) -> LockFile needs { std.sys.Fs } fails { Error } {
+    let present = try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to check lock file ($kind)" },
+    }
+    if !present {
+        return LockFile.new()
+    }
+    load_lock_file(path)?
+}
+
+pub fn save_lock_file(path: str, lock_file: LockFile) needs { std.sys.Fs } fails { Error } {
+    if lock_file.schema != LOCK_FILE_SCHEMA {
+        fail Error.UnsupportedSchema { found: lock_file.schema.clone() }
+    }
+    let parent_opt = std.path.parent_view(path)
+    if parent_opt is .Some(parent_view) {
+        let parent = parent_view.to_owned()
+        if parent.len() > 0 && parent != "." {
+            try {
+                std.sys.Fs.make_dir_all(parent)?
+            } catch {
+                std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to create lock parent directory ($kind)" },
+            }
+        }
+    }
+    let json = LockFile.to_json(lock_file)
+    try {
+        std.sys.write_text(path, json)?
+    } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to write lock file ($kind)" },
+    }
+}

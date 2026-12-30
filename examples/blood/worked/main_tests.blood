@@ -1,0 +1,14 @@
+namespace worked
+
+test "demo values mirror the worked Rust call sites" {
+    assert demo().cutoff.value.value == 40.0
+    assert std.text.show(demo().overload.value) == "Overload.DropOldest"
+    assert demo().flow.value.value == 100.0
+    assert demo().time.value.value == 30.0
+    assert demo().baffle.value == 0.5
+    assert demo().tank.value == 360.0
+}
+
+test "contact_volume computes the SPEC tank volume" {
+    assert contact_volume(LitresPerSec { value: 100.0 }, Minutes { value: 30.0 }, 0.5) == 360.0
+}

@@ -1,0 +1,93 @@
+{
+  "schema": "decided.acceptance-locks.v1",
+  "records": {
+    "baffle_factor": {
+      "lock": {
+        "note_hash": "sha256:115c263d080aac31103d59352f593b48170003a1ad0fb2882157bbedcbb143cd",
+        "value_hash": "sha256:d2cbad71ff333de67d07ec676e352ab7f38248eb69c942950157220607c55e84",
+        "dependency_hashes": {
+          "tank_layout": "sha256:8b705ef89cf204311a663d60c38c55453be1a1e05efdc5ff196c37db023703b5"
+        },
+        "hash": "sha256:100d7bf09c9d0e1913edf740c56ea08a8ba2509ccb7c8f3ba54bd5ac26778d17"
+      },
+      "accepted_at": "2026-12-30T04:21:39Z",
+      "accepted_by": "worked-example"
+    },
+    "contact_time": {
+      "lock": {
+        "note_hash": "sha256:773ea31226b439b55dfbf9a1e08624eb8b322776e3d3623e23adf37897c158b7",
+        "value_hash": "sha256:26c9a96ce053a14dd88a71a4830c9cbed7e1fed7e3f3f8a0b0b6a58f3f0f02e6",
+        "dependency_hashes": {},
+        "hash": "sha256:198551167c7b073e57b3a81f81546f83438d282c541553b6380782e62ed656e4"
+      },
+      "accepted_at": "2026-12-30T04:21:41Z",
+      "accepted_by": "worked-example"
+    },
+    "imu_cutoff": {
+      "lock": {
+        "note_hash": "sha256:bb90cb744777af9d75c5d941442b9066de5c5dd5ceefc7051c5bfb4d0f2952fb",
+        "value_hash": "sha256:e15274dcfe2d0cb541e8aa23fef7aaaa116bfcbc937d35ffda9d4506c8d7e785",
+        "dependency_hashes": {
+          "imu_sample_rate": "sha256:7aae133133605c02863085f9f6691cbb3b9a613ede57a8a766b487fe27ff0332"
+        },
+        "hash": "sha256:f39131a8b2059291762054b11749339f2a3ad74db117255898856252e3c0ff5d"
+      },
+      "accepted_at": "2026-12-30T04:21:28Z",
+      "accepted_by": "worked-example"
+    },
+    "imu_sample_rate": {
+      "lock": {
+        "note_hash": "sha256:9655f7de1b3a0c649df85ccf75ff5390bde6e8e6018215e6fb0ebc97f353142e",
+        "value_hash": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "dependency_hashes": {},
+        "hash": "sha256:7aae133133605c02863085f9f6691cbb3b9a613ede57a8a766b487fe27ff0332"
+      },
+      "accepted_at": "2026-12-30T04:21:26Z",
+      "accepted_by": "worked-example"
+    },
+    "overload_drop_oldest": {
+      "lock": {
+        "note_hash": "sha256:0162b7892fd27ebc6842bff7f89ebe409534f4cc98054614802ea4e971eb4561",
+        "value_hash": "sha256:f4431772d5a86d0560c9189f18be3e0634186dacbbd41dd7a5207297c1225c9d",
+        "dependency_hashes": {},
+        "hash": "sha256:21549a8f19e9dcbc75d292abbde8759ee371f1ea232c8d21bcc9ed80f13c7af7"
+      },
+      "accepted_at": "2026-12-30T04:21:31Z",
+      "accepted_by": "worked-example"
+    },
+    "peak_flow": {
+      "lock": {
+        "note_hash": "sha256:2919127f8a8a37214ccc7283d1c08c5f0be2b7cecca555a5f7709b4d9e251697",
+        "value_hash": "sha256:43b87f618caab482ebe4976c92bcd6ad308b48055f1c27b4c574f3e31d7683e0",
+        "dependency_hashes": {},
+        "hash": "sha256:7ada5f7fa7622d304fd3ec32d4844f78b27105035bf5d06650c3040b61c2aa2e"
+      },
+      "accepted_at": "2026-12-30T04:21:34Z",
+      "accepted_by": "worked-example"
+    },
+    "tank_layout": {
+      "lock": {
+        "note_hash": "sha256:ec8b546450564a7e8695a2da81b9a45d1c25aa98f0f841bb45e55d50a9c9cdae",
+        "value_hash": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "dependency_hashes": {},
+        "hash": "sha256:8b705ef89cf204311a663d60c38c55453be1a1e05efdc5ff196c37db023703b5"
+      },
+      "accepted_at": "2026-12-30T04:21:37Z",
+      "accepted_by": "worked-example"
+    },
+    "tank_volume": {
+      "lock": {
+        "note_hash": "sha256:94efbe1c8da764505b4166b964e9539dbbe462a6aae6da339b35baba13e9105e",
+        "value_hash": "sha256:51bba3d0147d56e137679686f1795fb7b0774b14c0d126f688c46337a7e0ca76",
+        "dependency_hashes": {
+          "baffle_factor": "sha256:100d7bf09c9d0e1913edf740c56ea08a8ba2509ccb7c8f3ba54bd5ac26778d17",
+          "contact_time": "sha256:198551167c7b073e57b3a81f81546f83438d282c541553b6380782e62ed656e4",
+          "peak_flow": "sha256:7ada5f7fa7622d304fd3ec32d4844f78b27105035bf5d06650c3040b61c2aa2e"
+        },
+        "hash": "sha256:1b9a6b1339770b1b86e033f59e169fd3a0b38b14708b9dc9631ac19ba6c363b2"
+      },
+      "accepted_at": "2026-12-30T04:21:44Z",
+      "accepted_by": "worked-example"
+    }
+  }
+}

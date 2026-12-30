@@ -1,0 +1,264 @@
+# Blood implementation and port guide
+
+The Blood implementation of Decided lives beside Rust in the same repository:
+the `decided` core package, `decided-cli`, `decided-tui`, `decided-ui`, and
+`examples/blood/worked/`. It shares the note grammar, lock/status contract, and
+repository layout with Rust, while differing in call-site mechanics, SQL
+dialect, ledger storage, and some optional features. See
+[`philosophy.md`](philosophy.md) for the design review and
+[`SPEC.md`](../SPEC.md) for the contract.
+
+## Monorepo layout
+
+From the repository root:
+
+- `workspace.blood`, `package.lock` — Blood workspace members/grants and pinned
+  external packages.
+- `blood/packages/decided/` — core library (following section).
+- `blood/packages/decided-cli/` — `decided` CLI (`check`, `accept`,
+  `manifest`, `graph`).
+- `blood/packages/decided-tui/` — terminal UI built on `tui`.
+- `blood/packages/decided-ui/` — native desktop UI built on `ui`.
+- `examples/blood/worked/` — worked example with wiki, SQLite `sources.sql`,
+  evidence, and generated artifacts.
+- `docs/philosophy.md`, `docs/blood.md`, `blood/README.md` — documentation.
+
+The Rust workspace (`crates/`), root `wiki/`, `examples/worked/`,
+`examples/microgrid/`, and `tests/fixtures/` remain the Rust side. Run Blood
+commands from the repository root; pass arguments after `--` with
+`blood run <entry> -- <args>`.
+
+## Blood workspace and external packages
+
+[`workspace.blood`](../workspace.blood) declares members
+`["blood/packages/*", "examples/blood/*"]` and the grant
+`Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }`.
+[`package.lock`](../package.lock) pins external packages from the Blood
+repository at a fixed commit, with `sql`, `sql.sqlite`, `tui`, `terminal`,
+`ui`, and `ui.tokens` tracking a version tag.
+
+| Package | Role |
+| --- | --- |
+| `sql`, `sql.sqlite`, `bsqlite` | SQL interfaces, SQLite backend, bundled SQLite binding. `sql.sqlite.Memory` backs in-memory checks. |
+| `tui`, `terminal`, `ansi`, `ui.tokens`, `fuzzy`, `ui.doc` | Terminal UI runtime, terminal host calls (FFI), styling, and input helpers. |
+| `ui`, `abi`, `color`, `gpu`, `motion`, `ui.authority`, `ui.doc`, `ui.handoff`, `ui.render_plan`, `ui.tokens` | Native GPU desktop UI runtime, rendering, and layout handoff. |
+
+## Packages
+
+| Package | Entry | Responsibility | Tests / docs |
+| --- | --- | --- | --- |
+| `decided` (core) | library | Carriers, wiki/graph, scanner, locks, status, proof freshness, sources, SQLite SQL, JSONL ledger, check/accept, artifacts. | `*_tests.blood`; [README](../blood/packages/decided/README.md) |
+| `decided-cli` | `decided_cli.main` | CLI: `check`, `accept`, `manifest`, `graph`, help/version. | `main_tests.blood`; [README](../blood/packages/decided-cli/README.md) |
+| `decided-tui` | `decided_tui.main` | Terminal UI: status list, note detail, explicit Reload/Accept/Quit. | `TestApp` tests; [README](../blood/packages/decided-tui/README.md) |
+| `decided-ui` | `decided_ui.main` | Desktop UI: status badges, note detail, explicit Reload/Accept/Quit. | `Window.headless` tests; [README](../blood/packages/decided-ui/README.md) |
+| `examples/blood/worked` | `worked.main` | Worked call sites, wiki notes, SQLite `sources.sql`, evidence, artifacts. | `main_tests.blood`; [README](../examples/blood/worked/README.md) |
+
+### Core modules
+
+All core files use `namespace decided`; call sites spell constructors as
+`decided.decided(...)`, `decided.open(...)`, and `decided.derive(...)`.
+
+| Module | Responsibility | Representative public API |
+| --- | --- | --- |
+| `value` | Judgment carriers and constructors. | `Decided<T>`, `Open<T>`, `Decided.new`, `Open.assume`, `Open.decide`, `decided`, `open`, `derive` |
+| `model` | Types, errors, statuses, scalar values, JSON helpers. | `Error`, `Status`, `BuildMode`, `Note`, `Wiki`, `ScalarValue`, `render_pretty` |
+| `wiki` | Note parsing and wiki loading. | `validate_note_id`, `parse_note`, `load_wiki`, `Wiki.load` |
+| `graph` | Link, cycle, call-site, and lock-value validation; dependencies. | `validate_links`, `validate_justification_cycles`, `validate_wiki`, `validate_sites`, `justification_dependencies`, `data_flow_dependencies`, `lock_values` |
+| `scan` | Lexical scan of `.blood` sources for call sites and admissible ranges. | `scan_sources`, `ScannedSite`, `AdmissibleRange`, `Scan` |
+| `lock` | Lock framing and JSON (`decided.acceptance-locks.v1`), diffs. | `AcceptanceLock.compute`, `AcceptanceLock.matches`, `LockFile`, `load_lock_file_or_default`, `save_lock_file`, `default_lock_path` |
+| `status` | Status precedence and dependency propagation. | `DecisionStatusInput`, `compute_status`, `StatusGraph.compute_all`, `provisional_decisions`, `release_rejected`, `BuildMode.enforce` |
+| `proof` | Proof lock JSON (`decided.proof-locks.v1`), hashing, freshness. | `ProofLockFile`, `ProofLockRecord`, `ProofLockFile.freshness`, `compute_proof_input_hash`, `proof_lock_path` |
+| `sources` | Parse limited `sources.sql`, load CSV views into SQLite, data snapshot. | `load_sources`, `compute_data_snapshot` |
+| `sql` | Placeholder substitution and check/ready execution on `sql.Db`. | `substitute_sql`, `execute_check`, `execute_ready` |
+| `ledger` | Append-only JSONL ledger. | `LedgerRow`, `append_ledger`, `read_ledger`, `DEFAULT_LEDGER_FILE` |
+| `check` | Check/accept orchestration and human/JSON reports. | `CheckOptions`, `check`, `compute_current_locks`, `CheckReport.exit_code`, `AcceptOptions`, `accept`, `AcceptReport` |
+| `artifacts` | Generated manifest and graph JSON. | `manifest_json`, `graph_json` |
+
+Sibling `*_tests.blood` files cover values, parsing, graph/scanner rules,
+admissible ranges, lock hash vectors, status propagation, proof
+hashing/freshness, SQLite loading/substitution, JSONL ledgers, check/accept, and
+artifacts.
+
+### `decided-cli`
+
+```sh
+blood run decided_cli.main -- --help
+blood build decided_cli.main -o target/decided-cli.exe
+```
+
+```text
+decided check [--draft|--release] [--json] [--root <dir>] [--wiki-dir <dir>]
+              [--sources <path>] [--ledger <path>] [--lock-file <path>]
+              [--scan <dir>] [--as-of <timestamp>]
+decided accept <note-id> [--json] [--root <dir>] [--wiki-dir <dir>]
+               [--sources <path>] [--scan <dir>] [--lock-file <path>]
+               [--as-of <timestamp>] [--accepted-by <name>]
+decided manifest [--root <dir>] [--wiki-dir <dir>] [--sources <path>]
+                 [--scan <dir>] [--output <path>] [--artifact-root <dir>]
+decided graph    [same options as manifest]
+decided --help | -h | help
+decided --version
+```
+
+Options accept `--flag value` or `--flag=value` in any order. Paths resolve
+relative to `--root` (default `.`): `--wiki-dir` defaults to `wiki`, `--sources`
+to `sources.sql`, `--scan` to the root, `--ledger` to
+`plans/decided-mvp/build/ledger.jsonl`, and `--lock-file` to
+`plans/decided-mvp/build/acceptance-locks.json`; `--as-of` fixes SQL `$as_of`.
+`manifest`/`graph` write under `--artifact-root` (default
+`plans/decided-mvp/build`); `--sources` is accepted for parity and ignored by
+`accept`, `manifest`, and `graph`. Exit codes: `0` success, `1` check failure,
+release-rejected provisional decision, or core error, `2` usage error. `accept`
+is the only Blood path that writes acceptance locks.
+
+### `decided-tui`
+
+```sh
+blood run decided_tui.main
+blood run decided_tui.main -- --help
+blood build decided_tui.main -o target/decided-tui.exe
+```
+
+Options are `--root <dir>`, `--wiki-dir <dir>`, `--sources <path>`,
+`--scan <dir>`, `--lock-file <path>`, `--ledger <path>`, `--release`/`--draft`,
+and `--help`/`-h`. Defaults point at `examples/blood/worked`; with `--root` and
+no path override, paths use the standard root-relative layout. The header shows
+mode, root, counts, and `Reload`, `Accept`, `Quit`; the left panel lists
+`STATUS id` rows and the right shows the selected note's prose, links, SQL
+results, and proof freshness. `Tab`/`Shift-Tab`, `Enter`/`Space`, mouse clicks,
+`q`, `Esc`, and `Ctrl-C` work. `Reload` reruns `decided.check` (appending ledger
+rows) and preserves selection; `Accept` is an explicit press calling
+`decided.accept` with `accepted_by: "decided-tui"` then reloads. The TUI never
+writes locks directly. Tests are headless via `tui.TestApp<Msg>` with temp
+fixtures.
+
+### `decided-ui`
+
+```sh
+blood build decided_ui.main -o decided-ui.exe
+./decided-ui.exe --help
+./decided-ui.exe --version
+```
+
+A native 960x640 dark-window desktop UI with the TUI's option set plus
+`--version`/`-V`, opening `examples/blood/worked` by default. `Reload` runs
+`decided.check`; `Accept` calls `decided.accept` with `accepted_by: "decided-ui"`
+for the selected note and reloads; `Quit` closes the window. Clicking selects a
+row, selection clamps when empty, and load errors leave the UI usable with the
+error shown. `main_tests.blood` covers parsing/defaults, headless
+drawing/selection via `ui.Scene` and `ui.Window.headless`, accept/reload, and
+error/empty states.
+
+### `examples/blood/worked`
+
+`main.blood` contains the call sites in `demo()`:
+`decided.decided("imu_cutoff", Hertz { value: 40.0 })`,
+`decided.decided("overload_drop_oldest", Overload.DropOldest)`,
+`decided.decided("peak_flow", LitresPerSec { value: 100.0 })`,
+`decided.open("contact_time", Minutes { value: 30.0 })`,
+`decided.decided("baffle_factor", 0.5)`, and
+`decided.derive("tank_volume", contact_volume(flow.value, time.value, baffle.value))`.
+The scanner recovers `tank_volume`'s upstream IDs from the `let` bindings. Wiki
+notes use SQLite-compatible SQL: `imu_sample_rate` has `rate-holds`;
+`imu_cutoff` has `below-nyquist` and `noise-tolerable`, rests on
+`imu_sample_rate`, and mentions `overload_drop_oldest`; `contact_time` is open
+with `sql ready=pilot-results`. `sources.sql` declares `imu` with
+`read_csv_auto('evidence/imu.csv')` and empty `pilot_runs` with `WHERE FALSE`,
+keeping the ready query `WAITING`.
+
+Artifacts live under `examples/blood/worked/plans/decided-mvp/build/`:
+`acceptance-locks.json` (only by `decided accept`), `ledger.jsonl` (appended by
+`decided check`), and `manifest.json`/`graph.json` (by `manifest`/`graph`).
+Accept in dependency order (or re-run checks until statuses settle):
+
+```sh
+for id in imu_sample_rate imu_cutoff overload_drop_oldest peak_flow tank_layout baffle_factor contact_time tank_volume; do
+  blood run decided_cli.main -- accept "$id" --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+done
+```
+
+After acceptance, `imu_sample_rate`, `imu_cutoff`, `overload_drop_oldest`,
+`peak_flow`, `tank_layout`, and `baffle_factor` are `OK`; `contact_time` and
+`tank_volume` are `PROVISIONAL` (the latter depends on `contact_time`). Draft
+check exits `0`; release exits `1` and reports
+`release rejected provisional decisions: contact_time, tank_volume`. Do not
+hand-edit lock or ledger files; regenerate them through the CLI/accept path.
+
+## Shared contract vs binding differences
+
+Shared: note grammar, IDs, `[[x]]`/`![[x]]` links, `{{id}}` substitutions, SQL
+`check=`/`ready=` and `proof check=` headers; acceptance lock schema
+`decided.acceptance-locks.v1` and hash framing (`name=u64_be(len):value\n`,
+dependencies sorted by ID, two-space pretty JSON with trailing newline); status
+names/precedence (`FAIL` for proof failure, `PROVISIONAL`, `FAIL` for SQL
+checks, `UNACCEPTED`, `SUSPECT`, `OK`); proof input hash framing
+(`decided.proof-input-hash.v1`) and `decided.proof-locks.v1`; manifest/graph
+schemas `decided.manifest.v1`/`decided.graph.v1`.
+
+| Area | Rust | Blood |
+| --- | --- | --- |
+| Call sites | `decided!`/`open!`/`derive!` macros fail the build on a missing note. | Pure functions `decided.decided`/`decided.open`/`decided.derive`; `decided check`/source scan/TUI/UI enforce note existence at check time. |
+| Source scanning | `syn` over Rust sources; skips hidden dirs, `target`, `worktrees`, `plans`, `vendor`, `dist`, `node_modules`, `tests/fixtures`. | Lexical `.blood` scanner; skips hidden dirs, `target`, `worktrees`, `plans`, `vendor`, `node_modules`, `dist`, `out`, top-level `blood/` relative to the scan root, symlinks, and `*_tests.blood`. |
+| SQL engine | DuckDB with locked configuration; supports `median`, `quantile_cont`, `INTERVAL`. | SQLite (`sql.sqlite`/`bsqlite`) in memory. `$as_of` supports `::TIMESTAMP` and `- INTERVAL N DAY`/`HOUR`/`MINUTE` rewrites; DuckDB-only functions are unavailable. |
+| `sources.sql` | Single `CREATE VIEW` statements run by DuckDB; external access limited to declared paths. | Loader supports `read_csv_auto('<path>')`, `read_csv` with `header`/`columns`, `SELECT ... WHERE FALSE` empty views, and other `CREATE VIEW` statements through SQLite; CSV types are inferred or mapped. |
+| SQL validation | Single read-only statement; forbidden keywords checked after `WITH`; external-access functions rejected. | Single read-only statement; forbidden keywords checked across the whole statement; external-access function calls rejected, but DuckDB replacement scans such as `FROM 'file.csv'` are not yet rejected. |
+| Ledger | Append-only DuckDB `decided_ledger` table plus proof ledger table. | Append-only JSONL `ledger.jsonl` with matching logical fields; `read_ledger`/TUI/UI use JSONL. Append is read-modify-write without cross-process locking. |
+| Proof execution | `wiki prove` runs commands with `sh -c` and updates `proof-locks.json`. | Read-only hashing/freshness; commands not executed; directory input hashing includes `.rs` and `.blood` (Rust directories hash `.rs`). |
+| Admissible ranges | Scanned from `impl Admissible`; enforced in `wiki check`. | Scanned from `type Unit = base where self >= min && self <= max` into `admissible_ranges`; enforcement in `decided check` is a follow-up. |
+| Git commit | Recorded in ledger/report metadata when available. | Currently `git_commit: "unknown"` in check/ledger output. |
+| Beads | `wiki beads sync` runner. | Not ported. |
+
+## Commands
+
+From the repository root:
+
+```sh
+blood pkg lock
+blood check
+blood test
+
+blood run decided_cli.main -- check --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+blood run decided_cli.main -- accept imu_sample_rate --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+blood run decided_cli.main -- check --release --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+blood run decided_cli.main -- manifest --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+blood run decided_cli.main -- graph --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+
+blood run decided_tui.main -- --help
+blood build decided_tui.main -o target/decided-tui.exe
+blood build decided_ui.main -o decided-ui.exe
+```
+
+`blood pkg lock` refreshes the lock after manifest changes, `blood check`
+type-checks, and `blood test` runs package tests. Rust gates remain in
+[`../README.md`](../README.md) and [`../AGENTS.md`](../AGENTS.md); the example
+program runs with `blood run worked.main`.
+
+## Performance notes and limitations
+
+Blood builds to a single native binary with in-process SQLite (`bsqlite`),
+`std.crypto.sha256`, and `std.json`, with no web stack or server process,
+avoiding DuckDB's startup/process weight in exchange for a smaller SQL dialect.
+The heavy work is scanning, checks over data, and hashing evidence/proof inputs,
+so parallelization and incremental scanning matter more than hash
+micro-optimization. Blood checks are serial, ledger append rewrites the file,
+and proof freshness is read-only; `std.tasks` is the expected parallel vehicle.
+SQLite lacks root `wiki/` DuckDB functions; the `sources.sql` loader is small;
+proof commands and Beads are not ported; admissible enforcement and `git_commit`
+detection are follow-ups.
+
+## Troubleshooting and notes
+
+- Run `blood pkg lock` after editing a `package.blood` or `workspace.blood`
+  manifest, and first if package resolution fails.
+- `--root` defaults to `.`; the CLI defaults to `wiki`, `sources.sql`, a root
+  scan, and `plans/decided-mvp/build/{ledger.jsonl,acceptance-locks.json}`. The
+  TUI/UI default to `examples/blood/worked` but use the standard root-relative
+  layout when `--root` is given and path options are omitted.
+- Arguments follow `--` (`blood run decided_cli.main -- --help`); the binary
+  name is not in `std.os.args()`. The Blood toolchain is experimental on
+  Windows, so hosts, FFI-backed terminal/UI packages, and `.exe` suffixes
+  deserve a second look.
+- `sh -c` proof commands remain Rust-side (`wiki prove`); Blood `decided check`
+  reports freshness only. Only `decided accept` writes `acceptance-locks.json`;
+  `decided check` appends `ledger.jsonl`. Regenerate both via the CLI or
+  explicit UI/TUI accept, never by hand.

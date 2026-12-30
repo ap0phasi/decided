@@ -1,0 +1,232 @@
+namespace decided
+
+test "check and ready outcomes with parameters" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE items(id INTEGER, label TEXT)")?
+        let _ = sql.exec("INSERT INTO items(id, label) VALUES (1, 'a')", [])?
+
+        let values: Map<str, ScalarValue> = Map.new()
+        values.insert("count", ScalarValue.Int { value: 3 })
+        values.insert("peak_flow", ScalarValue.Float { value: 100.0 })
+        values.insert("label", ScalarValue.Text { value: "O'Brien" })
+        values.insert("flag", ScalarValue.Bool { value: true })
+        values.insert("nothing", ScalarValue.Null)
+
+        let pass = decided.execute_check(r"SELECT 1 WHERE $count = 4", values, "2026-12-28T00:00:00Z")
+        match pass {
+            .Pass => {},
+            .Fail { .. } => { assert false },
+        }
+
+        let failing = decided.execute_check(r"SELECT 1 WHERE $count = 3;", values, "2026-12-28T00:00:00Z")
+        match failing {
+            .Pass => { assert false },
+            .Fail { detail } => { assert detail == "query returned 1 row(s)" },
+        }
+
+        let quoted = decided.execute_ready(
+            r"SELECT $label AS label WHERE $label = 'O''Brien'",
+            values,
+            "2026-12-28T00:00:00Z",
+        )
+        match quoted {
+            .Ready { row_count } => { assert row_count == 1 },
+            _ => { assert false },
+        }
+
+        let floating = decided.execute_check(
+            r"SELECT 1 WHERE $peak_flow > 99.5",
+            values,
+            "2026-12-28T00:00:00Z",
+        )
+        match floating {
+            .Pass => { assert false },
+            .Fail { .. } => {},
+        }
+
+        let flag_ok = decided.execute_check(
+            r"SELECT 1 WHERE $flag = 1",
+            values,
+            "2026-12-28T00:00:00Z",
+        )
+        match flag_ok {
+            .Pass => { assert false },
+            .Fail { .. } => {},
+        }
+
+        let null_ok = decided.execute_check(
+            r"SELECT 1 WHERE $nothing IS NULL",
+            values,
+            "2026-12-28T00:00:00Z",
+        )
+        match null_ok {
+            .Pass => { assert false },
+            .Fail { .. } => {},
+        }
+
+        let literal = decided.execute_check(
+            r"SELECT 1 WHERE '$count' = 'other'",
+            values,
+            "2026-12-28T00:00:00Z",
+        )
+        match literal {
+            .Pass => {},
+            .Fail { .. } => { assert false },
+        }
+
+        let ready = decided.execute_ready("SELECT id FROM items", values, "2026-12-28T00:00:00Z")
+        match ready {
+            .Ready { row_count } => { assert row_count == 1 },
+            _ => { assert false },
+        }
+
+        let waiting = decided.execute_ready(
+            "SELECT id FROM items WHERE 0",
+            values,
+            "2026-12-28T00:00:00Z",
+        )
+        match waiting {
+            .Waiting => {},
+            _ => { assert false },
+        }
+
+        let missing = decided.execute_check(
+            r"SELECT 1 WHERE $missing = 1",
+            values,
+            "2026-12-28T00:00:00Z",
+        )
+        match missing {
+            .Pass => { assert false },
+            .Fail { detail } => {
+                assert detail.contains("query error")
+                assert detail.contains("missing")
+            },
+        }
+
+        let missing_ready = decided.execute_ready(
+            r"SELECT 1 WHERE $missing = 1",
+            values,
+            "2026-12-28T00:00:00Z",
+        )
+        match missing_ready {
+            .Error { detail } => { assert detail.contains("query error") },
+            _ => { assert false },
+        }
+
+        let broken = decided.execute_check(
+            "SELECT missing_column FROM items",
+            values,
+            "2026-12-28T00:00:00Z",
+        )
+        match broken {
+            .Pass => { assert false },
+            .Fail { detail } => { assert detail.contains("query error") },
+        }
+
+        let broken_ready = decided.execute_ready(
+            "SELECT missing_column FROM items",
+            values,
+            "2026-12-28T00:00:00Z",
+        )
+        match broken_ready {
+            .Error { detail } => { assert detail.contains("query error") },
+            _ => { assert false },
+        }
+    }
+}
+
+test "substitutes as_of interval and as_of cast" {
+    let empty: Map<str, ScalarValue> = Map.new()
+    let result = decided.substitute_sql(
+        r"SELECT 1 FROM imu WHERE ts > $as_of::TIMESTAMP - INTERVAL 7 DAY",
+        empty,
+        "2026-12-28T00:00:00Z",
+    )
+    match result {
+        .Ok(pair) => {
+            assert pair.0 == "SELECT 1 FROM imu WHERE ts > datetime(?, '-7 days')"
+            assert pair.1.len() == 1
+            match pair.1[0] {
+                .Text(text) => { assert text == "2026-12-28T00:00:00Z" },
+                _ => { assert false },
+            }
+        },
+        .Err(_) => { assert false },
+    }
+
+    let cast_result = decided.substitute_sql(r"SELECT $as_of::TIMESTAMP", empty, "2026-12-28T00:00:00Z")
+    match cast_result {
+        .Ok(pair) => {
+            assert pair.0 == "SELECT ?"
+            assert pair.1.len() == 1
+        },
+        .Err(_) => { assert false },
+    }
+
+    let hour_result = decided.substitute_sql(
+        r"SELECT 1 WHERE ts > $as_of - INTERVAL 2 HOUR",
+        empty,
+        "2026-12-28T00:00:00Z",
+    )
+    match hour_result {
+        .Ok(pair) => {
+            assert pair.0 == "SELECT 1 WHERE ts > datetime(?, '-2 hours')"
+            assert pair.1.len() == 1
+        },
+        .Err(_) => { assert false },
+    }
+
+    let values: Map<str, ScalarValue> = Map.new()
+    values.insert("a", ScalarValue.Int { value: 1 })
+    let repeat = decided.substitute_sql(r"SELECT $a, $a -- $a", values, "2026-12-28T00:00:00Z")
+    match repeat {
+        .Ok(pair) => {
+            assert pair.0 == r"SELECT ?, ? -- $a"
+            assert pair.1.len() == 2
+        },
+        .Err(_) => { assert false },
+    }
+
+    let missing = decided.substitute_sql(r"SELECT $nope", values, "2026-12-28T00:00:00Z")
+    match missing {
+        .Ok(_) => { assert false },
+        .Err(message) => { assert message.contains("nope") },
+    }
+}
+
+test "as_of interval filters rows in sqlite" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE imu(ts TEXT, dt_us INTEGER)")?
+        let _ = sql.exec(
+            "INSERT INTO imu(ts, dt_us) VALUES ('2026-12-22T00:00:00Z', 1000)",
+            [],
+        )?
+        let _ = sql.exec(
+            "INSERT INTO imu(ts, dt_us) VALUES ('2026-01-01T00:00:00Z', 1000)",
+            [],
+        )?
+        let values: Map<str, ScalarValue> = Map.new()
+        let recent = decided.execute_check(
+            r#"SELECT 1 FROM imu
+WHERE ts > $as_of::TIMESTAMP - INTERVAL 7 DAY
+  AND dt_us = 1000"#,
+            values,
+            "2026-12-28T00:00:00Z",
+        )
+        match recent {
+            .Fail { detail } => { assert detail == "query returned 1 row(s)" },
+            .Pass => { assert false },
+        }
+        let old_only = decided.execute_check(
+            r#"SELECT 1 FROM imu
+WHERE ts > $as_of::TIMESTAMP - INTERVAL 7 DAY
+  AND dt_us = 999"#,
+            values,
+            "2026-12-28T00:00:00Z",
+        )
+        match old_only {
+            .Pass => {},
+            .Fail { .. } => { assert false },
+        }
+    }
+}

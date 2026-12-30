@@ -1,0 +1,115 @@
+namespace decided
+
+priv fn test_add_note(mut wiki: Wiki, id: str, source: str) fails { Error } {
+    let note = decided.parse_note(id, source)?
+    wiki.ids.push(id.clone())
+    wiki.notes.insert(id.clone(), move note)
+}
+
+priv fn test_error_text(result: Result<(), Error>) -> str {
+    match result {
+        .Ok(_) => "",
+        .Err(e) => decided.Error.describe(e),
+    }
+}
+
+test "validates links and lists justification dependencies" {
+    let wiki = decided.Wiki.new()
+    decided.test_add_note(mut wiki, "a", "Rests on ![[c]] and ![[b]]. Also ![[c]].\n")?
+    decided.test_add_note(mut wiki, "b", "B.\n")?
+    decided.test_add_note(mut wiki, "c", "C.\n")?
+    decided.validate_wiki(wiki)?
+    let deps = decided.justification_dependencies(wiki, "a")
+    assert deps.len() == 2
+    assert deps[0] == "b"
+    assert deps[1] == "c"
+    assert decided.justification_dependencies(wiki, "missing").len() == 0
+}
+
+test "rejects unknown ids in every reference kind" {
+    let wiki = decided.Wiki.new()
+    decided.test_add_note(mut wiki, "a", "[[missing_mention]] ![[missing_rest]] {{missing_sub}}\n```sql check=x\nSELECT $$missing_param\n```\n")?
+    let result = try decided.validate_wiki(wiki)
+    let message = test_error_text(result)
+    assert message.contains("unknown ID")
+    let as_of_wiki = decided.Wiki.new()
+    decided.test_add_note(mut as_of_wiki, "a", "```sql check=x\nSELECT * FROM t WHERE ts > $$as_of::TIMESTAMP\n```\n")?
+    decided.validate_wiki(as_of_wiki)?
+}
+
+test "rejects justification cycles with path" {
+    let wiki = decided.Wiki.new()
+    decided.test_add_note(mut wiki, "a", "Rests on ![[b]].\n")?
+    decided.test_add_note(mut wiki, "b", "Rests on ![[c]].\n")?
+    decided.test_add_note(mut wiki, "c", "Rests on ![[a]].\n")?
+    let result = try decided.validate_wiki(wiki)
+    let message = test_error_text(result)
+    assert message.contains("dependency cycle")
+    assert message.contains("a -> b -> c -> a")
+}
+
+priv fn test_site(note_id: str, kind: ValueKind) -> ScannedSite {
+    ScannedSite {
+        note_id: note_id.clone(),
+        kind,
+        file: "lib.blood",
+        line: 1,
+        column: 1,
+        arguments: [],
+        expression: "42",
+        value: ScalarValue.Int { value: 42 },
+        unit: .None,
+        upstream: [],
+    }
+}
+
+priv fn test_scan(sites: Vec<ScannedSite>) -> Scan {
+    Scan { sites: sites.clone(), admissible: [] }
+}
+
+test "validates scanned call sites and duplicate decided sites" {
+    let wiki = decided.Wiki.new()
+    decided.test_add_note(mut wiki, "known", "Known.\n")?
+    let sites: Vec<ScannedSite> = []
+    sites.push(test_site("known", .Decided))
+    let scan = test_scan(sites)
+    decided.validate_sites(wiki, scan)?
+    let bad_sites: Vec<ScannedSite> = []
+    bad_sites.push(test_site("missing", .Decided))
+    let bad_scan = test_scan(bad_sites)
+    let result = try decided.validate_sites(wiki, bad_scan)
+    assert result.is_err()
+    let dup_sites: Vec<ScannedSite> = []
+    dup_sites.push(test_site("known", .Decided))
+    dup_sites.push(test_site("known", .Decided))
+    let dup_scan = test_scan(dup_sites)
+    let dup_result = try decided.validate_sites(wiki, dup_scan)
+    assert dup_result.is_err()
+}
+
+test "builds canonical lock values from scan" {
+    let sites: Vec<ScannedSite> = []
+    sites.push(test_site("count", .Decided))
+    sites.push(ScannedSite {
+        note_id: "drop",
+        kind: .Decided,
+        file: "lib.blood",
+        line: 2,
+        column: 1,
+        arguments: [],
+        expression: "Overload.DropOldest",
+        value: ScalarValue.Text { value: "DropOldest" },
+        unit: .Some("Overload"),
+        upstream: [],
+    })
+    let scan = test_scan(sites)
+    let values = decided.lock_values(scan)?
+    assert values.get_cloned_str("count") == .Some("42")
+    assert values.get_cloned_str("drop") == .Some("\"DropOldest\"")
+    let dup_sites: Vec<ScannedSite> = []
+    dup_sites.push(test_site("count", .Decided))
+    dup_sites.push(test_site("count", .Open))
+    let dup_scan = test_scan(dup_sites)
+    let result = try decided.lock_values(dup_scan)
+    assert result.is_err()
+}
