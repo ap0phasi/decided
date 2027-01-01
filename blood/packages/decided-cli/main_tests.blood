@@ -25,6 +25,8 @@ test "parses check options in any order" {
         "out/ledger.jsonl",
         "--lock-file",
         "out/locks.json",
+        "--artifact-lock-file",
+        "out/artifact-locks.json",
     ])
     let parsed = cli_parse_check(args)
     match parsed {
@@ -34,6 +36,7 @@ test "parses check options in any order" {
             assert value.sources == "db/sources.sql"
             assert value.ledger == "out/ledger.jsonl"
             assert value.lock_file == "out/locks.json"
+            assert value.artifact_lock_file == "out/artifact-locks.json"
             assert value.scan_root == "src"
             assert value.as_of == .Some("2100-01-01T00:00:00Z")
             assert value.mode == decided.BuildMode.Release
@@ -52,6 +55,7 @@ test "check defaults are draft with empty as_of" {
             assert value.sources == "sources.sql"
             assert value.ledger == "plans/decided-mvp/build/ledger.jsonl"
             assert value.lock_file == ""
+            assert value.artifact_lock_file == ""
             assert value.scan_root == ""
             assert value.as_of is .None
             assert value.mode == decided.BuildMode.Draft
@@ -91,6 +95,129 @@ test "parses accept note id and options" {
     assert cli_parse_accept(["--json"]).is_err()
     assert cli_parse_accept(["a", "b"]).is_err()
     assert cli_parse_accept(["--nope"]).is_err()
+}
+
+test "parses artifact record options and errors" {
+    let args = cli_normalize_args([
+        "--name",
+        "chart",
+        "--json",
+        "--root=examples/x",
+        "--wiki-dir",
+        "notes",
+        "--ledger",
+        "out/ledger.jsonl",
+        "--lock-file",
+        "out/locks.json",
+        "--artifact-lock-file",
+        "out/artifact-locks.json",
+        "--recorded-by",
+        "ana",
+        "evidence_chart",
+    ])
+    let parsed = cli_parse_record(args)
+    match parsed {
+        .Ok(value) => {
+            assert value.note_id == "evidence_chart"
+            assert value.artifact_name == .Some("chart")
+            assert value.root == "examples/x"
+            assert value.wiki_dir == "notes"
+            assert value.ledger == "out/ledger.jsonl"
+            assert value.lock_file == "out/locks.json"
+            assert value.artifact_lock_file == "out/artifact-locks.json"
+            assert value.recorded_by == .Some("ana")
+            assert value.json
+        },
+        .Err(_) => { assert false },
+    }
+    let defaults = cli_parse_record(["evidence_chart"])
+    match defaults {
+        .Ok(value) => {
+            assert value.note_id == "evidence_chart"
+            assert value.artifact_name is .None
+            assert value.root == "."
+            assert value.wiki_dir == "wiki"
+            assert value.ledger == "plans/decided-mvp/build/ledger.jsonl"
+            assert value.lock_file == ""
+            assert value.artifact_lock_file == ""
+            assert value.recorded_by is .None
+            assert !value.json
+        },
+        .Err(_) => { assert false },
+    }
+    assert cli_parse_record([]).is_err()
+    assert cli_parse_record(["--json"]).is_err()
+    assert cli_parse_record(["a", "b"]).is_err()
+    assert cli_parse_record(["--nope"]).is_err()
+    assert cli_parse_record(["--name"]).is_err()
+    assert cli_parse_record(["--recorded-by"]).is_err()
+    assert cli_parse_record(["--root"]).is_err()
+    assert cli_parse_record(["--lock-file"]).is_err()
+    assert cli_parse_record(["--artifact-lock-file"]).is_err()
+
+    let usage_text = cli_usage()
+    assert usage_text.contains("decided artifact record")
+    assert usage_text.contains("--artifact-lock-file")
+    assert usage_text.contains("--recorded-by")
+    assert usage_text.contains("--name")
+}
+
+test "artifact record command writes locks without executing commands" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-cli-record")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all(std.path.join(root, "wiki"))?
+        std.sys.write_text(
+            std.path.join(root, "wiki/evidence.md"),
+            r#"# Evidence
+
+```artifact name=chart
+command = python -c "open('cli_marker.txt', 'w').write('ran')"
+```
+
+```artifact name=table
+command = echo table
+```
+"#,
+        )?
+
+        let code = cli_run_record([
+            "--root",
+            root.clone(),
+            "--recorded-by",
+            "cli-tester",
+            "--name",
+            "chart",
+            "evidence",
+        ])?
+        assert code == 0
+        let lock_path = std.path.join(root.clone(), "plans/decided-mvp/build/artifact-locks.json")
+        let ledger_path = std.path.join(root.clone(), "plans/decided-mvp/build/artifact-ledger.jsonl")
+        let lock = decided.load_artifact_lock_file(lock_path.clone())?
+        assert lock.records.len() == 1
+        assert decided.ArtifactLockFile.record(lock, "evidence", "chart") is .Some
+        let rows = decided.read_artifact_ledger(ledger_path.clone())?
+        assert rows.len() == 1
+        assert rows[0].recorded_by == "cli-tester"
+
+        let json_code = cli_run_record(["--json", "--root", root.clone(), "evidence"])?
+        assert json_code == 0
+        let lock_after = decided.load_artifact_lock_file(lock_path)?
+        assert lock_after.records.len() == 2
+        assert decided.ArtifactLockFile.record(lock_after, "evidence", "table") is .Some
+        let rows_after = decided.read_artifact_ledger(ledger_path)?
+        assert rows_after.len() == 3
+
+        assert cli_run_record(["--root", root.clone(), "--name", "missing", "evidence"])? == 1
+        assert cli_run_record(["--nope", "evidence"])? == 2
+        assert cli_run_record(["--json"])? == 2
+        assert !std.sys.Fs.exists(std.path.join(root, "cli_marker.txt"))?
+        assert !std.sys.Fs.exists("cli_marker.txt")?
+
+        assert cli_run(["artifact"])? == 2
+        assert cli_run(["artifact", "nope"])? == 2
+    }
 }
 
 test "parses manifest and graph options" {

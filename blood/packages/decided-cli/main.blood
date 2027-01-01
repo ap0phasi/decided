@@ -6,6 +6,7 @@ priv struct CheckArgs {
     sources: str,
     ledger: str,
     lock_file: str,
+    artifact_lock_file: str,
     scan_root: str,
     as_of: Option<str>,
     mode: decided.BuildMode,
@@ -31,16 +32,32 @@ priv struct ArtifactArgs {
     artifact_root: str,
 }
 
+priv struct RecordArgs {
+    note_id: str,
+    artifact_name: Option<str>,
+    root: str,
+    wiki_dir: str,
+    ledger: str,
+    lock_file: str,
+    artifact_lock_file: str,
+    recorded_by: Option<str>,
+    json: bool,
+}
+
 priv fn cli_usage() -> str {
     r#"decided - Decided wiki checks and generated artifacts (Blood)
 
 Usage:
   decided check [--draft|--release] [--json] [--root <dir>] [--wiki-dir <dir>]
                 [--sources <path>] [--ledger <path>] [--lock-file <path>]
-                [--scan <dir>] [--as-of <timestamp>]
+                [--artifact-lock-file <path>] [--scan <dir>] [--as-of <timestamp>]
   decided accept <note-id> [--json] [--root <dir>] [--wiki-dir <dir>]
                  [--sources <path>] [--scan <dir>] [--lock-file <path>]
                  [--as-of <timestamp>] [--accepted-by <name>]
+  decided artifact record <note-id> [--name <name>] [--json] [--root <dir>]
+                          [--wiki-dir <dir>] [--ledger <path>]
+                          [--lock-file <path>] [--artifact-lock-file <path>]
+                          [--recorded-by <name>]
   decided manifest [--root <dir>] [--wiki-dir <dir>] [--sources <path>]
                    [--scan <dir>] [--output <path>] [--artifact-root <dir>]
   decided graph [same options as manifest]
@@ -55,9 +72,14 @@ Options:
                         (default: plans/decided-mvp/build/ledger.jsonl)
   --lock-file <path>    acceptance lock file relative to root
                         (default: plans/decided-mvp/build/acceptance-locks.json)
+  --artifact-lock-file <path>
+                        artifact lock file relative to root
+                        (default: artifact-locks.json beside the acceptance lock file)
   --scan <dir>          source scan root relative to root (default: root)
   --as-of <timestamp>   fixed timestamp for SQL $as_of substitution
   --accepted-by <name>  override the acceptance actor recorded in the lock metadata
+  --name <name>         record only this artifact block (default: all blocks on the note)
+  --recorded-by <name>  override the recorder name for artifact provenance
   --output <path>       artifact output path (manifest/graph)
   --artifact-root <dir> artifact directory for default output
                         (default: plans/decided-mvp/build)
@@ -108,6 +130,7 @@ priv fn cli_parse_check(args: Vec<str>) -> Result<CheckArgs, str> {
     let sources = "sources.sql"
     let ledger = "plans/decided-mvp/build/ledger.jsonl"
     let lock_file = ""
+    let artifact_lock_file = ""
     let scan_root = ""
     let as_of: Option<str> = .None
     let saw_draft = false
@@ -162,6 +185,12 @@ priv fn cli_parse_check(args: Vec<str>) -> Result<CheckArgs, str> {
             }
             lock_file = args[i + 1].clone()
             i += 2
+        } else if arg == "--artifact-lock-file" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--artifact-lock-file`")
+            }
+            artifact_lock_file = args[i + 1].clone()
+            i += 2
         } else if arg == "--scan" {
             if i + 1 >= n {
                 return Result.Err("missing value for `--scan`")
@@ -187,6 +216,7 @@ priv fn cli_parse_check(args: Vec<str>) -> Result<CheckArgs, str> {
         sources,
         ledger,
         lock_file,
+        artifact_lock_file,
         scan_root,
         as_of,
         mode,
@@ -271,6 +301,90 @@ priv fn cli_parse_accept(args: Vec<str>) -> Result<AcceptArgs, str> {
         scan_root,
         as_of,
         accepted_by,
+        json,
+    })
+}
+
+priv fn cli_parse_record(args: Vec<str>) -> Result<RecordArgs, str> {
+    let note_id = ""
+    let artifact_name: Option<str> = .None
+    let root = "."
+    let wiki_dir = "wiki"
+    let ledger = "plans/decided-mvp/build/ledger.jsonl"
+    let lock_file = ""
+    let artifact_lock_file = ""
+    let recorded_by: Option<str> = .None
+    let json = false
+    let i: u64 = 0
+    let n = args.len()
+    while i < n {
+        let arg = args[i].clone()
+        if arg == "--json" {
+            json = true
+            i += 1
+        } else if arg == "--root" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--root`")
+            }
+            root = args[i + 1].clone()
+            i += 2
+        } else if arg == "--wiki-dir" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--wiki-dir`")
+            }
+            wiki_dir = args[i + 1].clone()
+            i += 2
+        } else if arg == "--ledger" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--ledger`")
+            }
+            ledger = args[i + 1].clone()
+            i += 2
+        } else if arg == "--lock-file" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--lock-file`")
+            }
+            lock_file = args[i + 1].clone()
+            i += 2
+        } else if arg == "--artifact-lock-file" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--artifact-lock-file`")
+            }
+            artifact_lock_file = args[i + 1].clone()
+            i += 2
+        } else if arg == "--name" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--name`")
+            }
+            artifact_name = .Some(args[i + 1].clone())
+            i += 2
+        } else if arg == "--recorded-by" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--recorded-by`")
+            }
+            recorded_by = .Some(args[i + 1].clone())
+            i += 2
+        } else if arg.starts_with("--") {
+            return Result.Err("unknown artifact record option `$arg`")
+        } else if note_id.len() == 0 {
+            note_id = arg.clone()
+            i += 1
+        } else {
+            return Result.Err("unexpected argument `$arg`")
+        }
+    }
+    if note_id.len() == 0 {
+        return Result.Err("missing note id")
+    }
+    Result.Ok(RecordArgs {
+        note_id,
+        artifact_name,
+        root,
+        wiki_dir,
+        ledger,
+        lock_file,
+        artifact_lock_file,
+        recorded_by,
         json,
     })
 }
@@ -384,6 +498,7 @@ priv fn cli_run_check(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, s
         sources: parsed.sources.clone(),
         ledger: parsed.ledger.clone(),
         lock_file: parsed.lock_file.clone(),
+        artifact_lock_file: parsed.artifact_lock_file.clone(),
         root: parsed.root.clone(),
         scan_root: parsed.scan_root.clone(),
         mode: parsed.mode,
@@ -424,6 +539,40 @@ priv fn cli_run_accept(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, 
         accepted_by: parsed.accepted_by.clone(),
     }
     let report = match try { decided.accept(options)? } {
+        .Ok(found) => found,
+        .Err(e) => {
+            cli_report_error(e)
+            return 1
+        },
+    }
+    let rendered = if parsed.json {
+        report.render_json()
+    } else {
+        report.render_human()
+    }
+    std.sys.Stdio.write_out(rendered)?
+    0
+}
+
+priv fn cli_run_record(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let parsed = match cli_parse_record(args) {
+        .Ok(value) => value,
+        .Err(message) => {
+            cli_parse_error(message)?
+            return 2
+        },
+    }
+    let options = decided.RecordOptions {
+        note_id: parsed.note_id.clone(),
+        artifact_name: parsed.artifact_name.clone(),
+        wiki_dir: parsed.wiki_dir.clone(),
+        ledger: parsed.ledger.clone(),
+        lock_file: parsed.lock_file.clone(),
+        artifact_lock_file: parsed.artifact_lock_file.clone(),
+        root: parsed.root.clone(),
+        recorded_by: parsed.recorded_by.clone(),
+    }
+    let report = match try { decided.record_artifacts(options)? } {
         .Ok(found) => found,
         .Err(e) => {
             cli_report_error(e)
@@ -523,6 +672,7 @@ priv fn cli_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys
     }
     let known = command == "check"
         || command == "accept"
+        || command == "artifact"
         || command == "manifest"
         || command == "graph"
     if !known {
@@ -540,6 +690,19 @@ priv fn cli_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys
     }
     if command == "accept" {
         return cli_run_accept(rest)?
+    }
+    if command == "artifact" {
+        if rest.len() == 0 {
+            cli_parse_error("missing artifact subcommand")?
+            return 2
+        }
+        let subcommand = rest[0].clone()
+        if subcommand != "record" {
+            cli_parse_error("unknown artifact subcommand `$subcommand`")?
+            return 2
+        }
+        let record_args = rest.slice(1, rest.len())
+        return cli_run_record(record_args)?
     }
     if command == "manifest" {
         return cli_run_manifest(rest)?

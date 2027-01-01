@@ -109,6 +109,24 @@ the ledger is a history of observations, not a mutable status cache. Generated
 record. Beads, where used, is explicitly derived and disposable: a work queue
 for attention, not the state of the decision.
 
+### Artifact provenance is not claim verification
+
+Charts, reports, and other human-facing evidence are communication, not
+verifiable gates. Treating a rendered chart as a check would invite brittle
+image comparisons, nondeterministic plot output, and a false sense that a
+picture has been verified. The implementation instead lets an evidence note
+declare an `artifact name=` block with a descriptive `command` and optional
+relative `sources`, explains in prose how the evidence informed a decision, and
+links it into the justification graph with `![[evidence_note]]`. Recording logs
+the code and input hashes (`artifact-locks.json`, schema
+`decided.artifact-locks.v1`) plus an append-only history; checks never execute
+the command, store no output bytes or output hashes, and report freshness as
+attention only (`CURRENT`, `STALE`, `UNRECORDED`). Because artifact freshness
+cannot change decision status or exit codes, a stale chart is a prompt to look,
+not a gate that can be loosened. Beliefs that must be checked belong in an SQL
+`check` over the underlying data, where rows and failure semantics remain
+falsifiable and intact.
+
 ### Guardrails against quiet corruption
 
 Several small rules carry a lot of weight. `wiki beads sync` creates and
@@ -162,8 +180,9 @@ blurred.
 The monorepo has two parsers and two scanners: Rust uses `syn` and a Rust wiki
 parser; Blood uses a lexical `.blood` scanner and a Blood wiki parser. They
 share the note grammar, IDs, links, substitutions, SQL/proof fence headers,
-acceptance-lock JSON schema and hash framing, status precedence, and proof
-input-hash framing. Blood tests pin the SHA-256 of `"abc"` and an independently
+artifact blocks, acceptance-lock JSON schema and hash framing, status
+precedence, proof and artifact input-hash framing, and graph `artifacts`
+metadata. Blood tests pin the SHA-256 of `"abc"` and an independently
 computed acceptance-lock hash, which is the right instinct. But edge cases still
 differ: Rust skips `tests/fixtures`, while Blood skips top-level `blood/`
 relative to the scan root, `*_tests.blood`, and symlinks; Rust's
@@ -198,8 +217,9 @@ Rust-binding check, not a shared contract.
 
 ### Ledger format fragmentation
 
-The Rust ledger is an append-only DuckDB table (`decided_ledger`) plus a proof
-ledger table; Blood uses append-only JSONL (`ledger.jsonl`). Logical row fields
+The Rust ledger is an append-only DuckDB table (`decided_ledger`) plus proof
+and artifact ledger tables; Blood uses append-only JSONL (`ledger.jsonl` and
+`artifact-ledger.jsonl`). Logical row fields
 align closely (run timestamp/ID, note ID, check ID, query kind, result status,
 detail, decision status, git commit, data snapshot), and TUI/UI read JSONL. But
 the schemas live in different technologies and are not described in one
@@ -234,13 +254,32 @@ documentation and UI should not imply more assurance than exists.
 
 Evidence changes when CSV files, databases, or proofs change. The ledger records
 a data snapshot and proof input hashes, and `wiki check` reports proof freshness
-(`PASS`, `FAIL`, `STALE`, `MISSING`) without executing proofs. But nothing runs
-in the background. Beads sync is manual, the UI/TUI Reload is manual, and a
-stale proof or changed data is only noticed when someone runs a check. That is a
-deliberate "when to look again" model rather than a daemon, but it means the
-record can be arbitrarily out of date between runs. Scheduling belongs to cron,
-CI, hooks, or the surrounding orchestration, not to an implicit watcher inside
-Decided.
+(`PASS`, `FAIL`, `STALE`, `MISSING`) without executing proofs. Artifact
+provenance is similar: `wiki check` recomputes note and source hashes and
+reports `CURRENT`, `STALE`, or `UNRECORDED` read-only. But nothing runs in the
+background. Beads sync is manual, the UI/TUI Reload is manual, and a stale
+proof, changed data, or stale artifact is only noticed when someone runs a
+check. That is a deliberate "when to look again" model rather than a daemon, but
+it means the record can be arbitrarily out of date between runs. Scheduling
+belongs to cron, CI, hooks, or the surrounding orchestration, not to an implicit
+watcher inside Decided; optional future work could surface stale artifacts
+through Beads attention or keep proposed artifact outputs visible in the UI.
+
+### Artifact provenance is a trusted log, not proof of production
+
+Artifact records are honestly limited. They log *claimed* provenance: the
+declared command text, the full note hash, and hashes of the declared source
+files or directories (`decided.artifact-input-hash.v1`). They do not prove that
+an output file was produced by that command, that the command is reproducible,
+or that the command even ran. The evidence note's role in a decision lives in
+prose and `![[...]]` justification links, not in machine-readable artifact
+fields. Because freshness is attention only, a `STALE` or `UNRECORDED` artifact
+can be ignored without failing `wiki check` or blocking release. Output bytes
+and hashes are deliberately absent: charts and reports are often
+nondeterministic or presentation-dependent, so hashing them would create false
+precision and brittle gates. The value of the feature is a reviewable trail,
+not automated verification; the documentation should keep that boundary
+explicit.
 
 ### Proofs and admissible ranges are uneven across implementations
 
@@ -276,15 +315,18 @@ concurrent runs can interleave or race.
 ### Write-path discipline and trust
 
 The write-path discipline is one of the cleanest parts of the design: only
-`wiki accept` and `decided accept` write acceptance locks; the TUI/UI call the
-core `decided.accept` path rather than editing lock JSON; `wiki check` never
-executes proof commands; proof declarations and `sources.sql` are trusted
-inputs requiring human review. Two nuances remain: `save_lock_file` and
-`save_proof_lock_file` are public library functions, so the discipline rests on
-API layering and convention; and no technical check confirms a human reviewed a
-proof block or `sources.sql` change—that rule lives in `AGENTS.md`, code review,
-and operator good faith. Better to state that plainly than to imply a
-cryptographic guardrail.
+`wiki accept` and `decided accept` write acceptance locks; only
+`wiki artifact record` and `decided artifact record` write artifact locks and
+the artifact ledger; the TUI/UI call the core `decided.accept` path rather than
+editing lock JSON; `wiki check` never executes proof commands or artifact
+commands; proof and artifact declarations and `sources.sql` are trusted inputs
+requiring human review. Two nuances remain: `save_lock_file`,
+`save_proof_lock_file`, and `save_artifact_lock_file` are public library
+functions, so the discipline rests on API layering and convention; and no
+technical check confirms a human reviewed a proof block, artifact block, or
+`sources.sql` change—that rule lives in `AGENTS.md`, code review, and operator
+good faith. Better to state that plainly than to imply a cryptographic
+guardrail.
 
 ## Blood-language opportunities
 
@@ -353,4 +395,7 @@ The highest-value next steps are:
 6. **Optional Beads port and interface polish.** Port Beads only if Blood is
    expected to drive the full workflow; otherwise keep Beads Rust-side and
    document the split. Signatures and stronger acceptance identity remain a
-   deliberate future question, not a silent assumption.
+   deliberate future question, not a silent assumption. Optional artifact
+   attention (for example, a Beads item for stale provenance or displaying
+   proposed artifact outputs in the UI) is future work, not part of the current
+   attention-only contract.

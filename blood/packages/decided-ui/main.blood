@@ -302,6 +302,10 @@ priv fn empty_report(config: AppConfig) -> decided.CheckReport {
         failed: 0u64,
         stale: 0u64,
         missing: 0u64,
+        artifacts: 0u64,
+        artifacts_current: 0u64,
+        artifacts_stale: 0u64,
+        artifacts_unrecorded: 0u64,
     }
 }
 
@@ -371,6 +375,14 @@ priv fn proof_tone(result: decided.ProofResult) -> ui.kit.BadgeTone {
         .Fail => .Danger,
         .Stale => .Warn,
         .Missing => .Neutral,
+    }
+}
+
+priv fn artifact_tone(result: decided.ArtifactResult) -> ui.kit.BadgeTone {
+    match result {
+        .Current => .Ok,
+        .Stale => .Warn,
+        .Unrecorded => .Neutral,
     }
 }
 
@@ -559,10 +571,12 @@ priv fn draw_note_detail(state: UiState, mut v: ui.View<Msg>) {
             v.text_box("no_source", "No note source available.", .Fill, .Hug, muted_st)
         },
     }
-    let has_results = note.queries.len() > 0u64 || note.proofs.len() > 0u64
+    let has_results = note.queries.len() > 0u64
+        || note.proofs.len() > 0u64
+        || note.artifacts.len() > 0u64
     ui.kit.divider_h(mut v, "results_div", .Dark)
     if !has_results {
-        v.text_box("no_results", "No checks or proofs recorded.", .Fill, .Hug, muted_st)
+        v.text_box("no_results", "No checks, proofs, or artifacts recorded.", .Fill, .Hug, muted_st)
     } else {
         v.text("results_heading", "Results", heading_st)
         if note.queries.len() > 0u64 {
@@ -594,6 +608,23 @@ priv fn draw_note_detail(state: UiState, mut v: ui.View<Msg>) {
                     if p.detail is .Some(detail) {
                         if detail.len() > 0u64 {
                             v.text_box("proof_detail", detail.clone(), .Fill, .Hug, detail_st)
+                        }
+                    }
+                }
+            }
+        }
+        if note.artifacts.len() > 0u64 {
+            v.text("artifacts_heading", "Artifacts", heading_st)
+            for ai in 0..note.artifacts.len() {
+                let a = note.artifacts[ai].clone()
+                v.col_ix(ai, ui.Box { gap: 2.0 }) { mut v =>
+                    v.row("artifact_head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        ui.kit.badge(mut v, "artifact_result", decided.ArtifactResult.as_str(a.result), artifact_tone(a.result), .Dark)
+                        v.text_box("artifact_name", "artifact ${a.name}", .Fill, .Hug, body_st)
+                    }
+                    if a.detail is .Some(detail) {
+                        if detail.len() > 0u64 {
+                            v.text_box("artifact_detail", detail.clone(), .Fill, .Hug, detail_st)
                         }
                     }
                 }

@@ -5,6 +5,7 @@ pub struct CheckOptions {
     pub sources: str = "sources.sql"
     pub ledger: str = "plans/decided-mvp/build/ledger.jsonl"
     pub lock_file: str = ""
+    pub artifact_lock_file: str = ""
     pub root: str = "."
     pub scan_root: str = ""
     pub mode: BuildMode = .Draft
@@ -24,11 +25,18 @@ pub struct ProofReport {
     pub detail: Option<str>,
 }
 
+pub struct ArtifactReport {
+    pub name: str,
+    pub result: ArtifactResult,
+    pub detail: Option<str>,
+}
+
 pub struct NoteReport {
     pub note_id: str,
     pub status: Status,
     pub queries: Vec<QueryReport>,
     pub proofs: Vec<ProofReport>,
+    pub artifacts: Vec<ArtifactReport>,
 }
 
 pub struct CheckReport {
@@ -50,6 +58,10 @@ pub struct CheckReport {
     pub failed: u64,
     pub stale: u64,
     pub missing: u64,
+    pub artifacts: u64,
+    pub artifacts_current: u64,
+    pub artifacts_stale: u64,
+    pub artifacts_unrecorded: u64,
 }
 
 pub struct AcceptOptions {
@@ -85,6 +97,13 @@ priv struct ChkProofBatch {
     missing: u64,
 }
 
+priv struct ChkArtifactBatch {
+    artifacts: Map<str, Vec<ArtifactReport>>,
+    artifacts_current: u64,
+    artifacts_stale: u64,
+    artifacts_unrecorded: u64,
+}
+
 priv fn chk_resolve(root: str, path: str) -> str {
     if std.path.is_abs(path) {
         return path.clone()
@@ -107,6 +126,13 @@ priv fn chk_resolve_ledger(root: str, ledger: str) -> str {
         return chk_resolve(root, DEFAULT_LEDGER_FILE)
     }
     chk_resolve(root, ledger)
+}
+
+priv fn chk_resolve_artifact_lock(root: str, artifact_lock_file: str, acceptance_lock_path: str) -> str {
+    if artifact_lock_file.len() == 0 {
+        return artifact_lock_path(acceptance_lock_path)
+    }
+    chk_resolve(root, artifact_lock_file)
 }
 
 priv fn chk_proof_root(wiki_dir: str, root: str) -> str {
@@ -394,6 +420,53 @@ priv fn chk_compute_proofs(
     }
 }
 
+priv fn chk_compute_artifacts(
+    wiki: Wiki,
+    artifact_file: ArtifactLockFile,
+    artifact_root: str,
+) -> ChkArtifactBatch needs { std.sys.Fs } {
+    let artifacts_by_note: Map<str, Vec<ArtifactReport>> = Map.new()
+    let artifacts_current: u64 = 0
+    let artifacts_stale: u64 = 0
+    let artifacts_unrecorded: u64 = 0
+    for note_id in wiki.ids {
+        let note_opt = wiki.get(note_id)
+        let reports: Vec<ArtifactReport> = []
+        if note_opt is .Some(note) {
+            for block in note.artifacts {
+                let fresh = ArtifactLockFile.freshness_with_detail(
+                    artifact_file,
+                    note_id,
+                    block.clone(),
+                    note.source.clone(),
+                    artifact_root,
+                )
+                let result = fresh.0
+                let detail = fresh.1
+                if result == ArtifactResult.Current {
+                    artifacts_current += 1
+                } else if result == ArtifactResult.Stale {
+                    artifacts_stale += 1
+                } else {
+                    artifacts_unrecorded += 1
+                }
+                reports.push(ArtifactReport {
+                    name: block.name.clone(),
+                    result,
+                    detail: detail.clone(),
+                })
+            }
+        }
+        artifacts_by_note.insert(note_id.clone(), reports)
+    }
+    ChkArtifactBatch {
+        artifacts: artifacts_by_note,
+        artifacts_current,
+        artifacts_stale,
+        artifacts_unrecorded,
+    }
+}
+
 priv fn chk_provisional_ids(wiki: Wiki, scan: Scan) -> Vec<str> {
     let ids: Vec<str> = []
     for site in scan.sites {
@@ -420,6 +493,11 @@ pub fn check(options: CheckOptions) -> CheckReport needs { std.sys.Fs, std.sys.C
     let sources_path = chk_resolve(root, options.sources)
     let ledger_path = chk_resolve_ledger(root, options.ledger)
     let lock_file_path = chk_resolve_lock(root, options.lock_file)
+    let artifact_lock_file_path = chk_resolve_artifact_lock(
+        root,
+        options.artifact_lock_file.clone(),
+        lock_file_path.clone(),
+    )
     let scan_root = if options.scan_root.len() == 0 {
         root.clone()
     } else {
@@ -443,6 +521,7 @@ pub fn check(options: CheckOptions) -> CheckReport needs { std.sys.Fs, std.sys.C
     let current_locks = compute_current_locks(wiki, scan)?
     let lock_file = load_lock_file_or_default(lock_file_path)?
     let proof_lock_file = load_proof_lock_file_or_default(proof_lock_path(lock_file_path))?
+    let artifact_lock_file = load_artifact_lock_file_or_default(artifact_lock_file_path)?
 
     let run_timestamp = chk_timestamp_seconds(std.sys.Clock.wall())
     let as_of_text = match options.as_of {
@@ -455,6 +534,7 @@ pub fn check(options: CheckOptions) -> CheckReport needs { std.sys.Fs, std.sys.C
 
     let sql_batch = chk_run_sql_in_memory(wiki, sources_path, root, sql_values, as_of_text)?
     let proof_batch = chk_compute_proofs(wiki, proof_lock_file, proof_root)
+    let artifact_batch = chk_compute_artifacts(wiki, artifact_lock_file, proof_root)
     let provisional = chk_provisional_ids(wiki, scan)
 
     let graph = StatusGraph.new()
@@ -493,6 +573,10 @@ pub fn check(options: CheckOptions) -> CheckReport needs { std.sys.Fs, std.sys.C
             .Some(found) => found,
             .None => [],
         }
+        let artifacts = match artifact_batch.artifacts.get_cloned_str(note_id) {
+            .Some(found) => found,
+            .None => [],
+        }
         let status = statuses.get_cloned_str(note_id) ?? Status.Unaccepted
         for query in queries {
             ledger_rows.push(LedgerRow {
@@ -513,6 +597,7 @@ pub fn check(options: CheckOptions) -> CheckReport needs { std.sys.Fs, std.sys.C
             status,
             queries,
             proofs,
+            artifacts,
         })
     }
 
@@ -539,6 +624,10 @@ pub fn check(options: CheckOptions) -> CheckReport needs { std.sys.Fs, std.sys.C
         failed: proof_batch.failed,
         stale: proof_batch.stale,
         missing: proof_batch.missing,
+        artifacts: artifact_batch.artifacts_current + artifact_batch.artifacts_stale + artifact_batch.artifacts_unrecorded,
+        artifacts_current: artifact_batch.artifacts_current,
+        artifacts_stale: artifact_batch.artifacts_stale,
+        artifacts_unrecorded: artifact_batch.artifacts_unrecorded,
     }
 }
 
@@ -624,6 +713,20 @@ pub fn CheckReport.render_human(report: CheckReport) -> str {
             }
             out.push("\n")
         }
+        for artifact in note.artifacts {
+            out.push("  artifact ")
+            out.push(artifact.name.clone())
+            out.push(": ")
+            out.push(ArtifactResult.as_str(artifact.result))
+            if artifact.detail is .Some(detail) {
+                if detail.len() > 0 {
+                    out.push(" (")
+                    out.push(detail.clone())
+                    out.push(")")
+                }
+            }
+            out.push("\n")
+        }
     }
     out.push("summary: notes=")
     out.push("${report.notes.len()}")
@@ -641,6 +744,14 @@ pub fn CheckReport.render_human(report: CheckReport) -> str {
     out.push("${report.stale}")
     out.push(" missing=")
     out.push("${report.missing}")
+    out.push(" artifacts=")
+    out.push("${report.artifacts}")
+    out.push(" artifacts_current=")
+    out.push("${report.artifacts_current}")
+    out.push(" artifacts_stale=")
+    out.push("${report.artifacts_stale}")
+    out.push(" artifacts_unrecorded=")
+    out.push("${report.artifacts_unrecorded}")
     out.push("\n")
     if report.release_rejected.len() > 0 {
         out.push("release rejected provisional decisions: ")
@@ -668,6 +779,18 @@ priv fn chk_write_proof_json(mut w: std.json.Writer, proof: ProofReport) {
     w.field_str("name", proof.name.clone())
     w.field_str("result", ProofResult.as_str(proof.result))
     if proof.detail is .Some(detail) {
+        w.field_str("detail", detail.clone())
+    } else {
+        w.field_null("detail")
+    }
+    w.end_object()
+}
+
+priv fn chk_write_artifact_json(mut w: std.json.Writer, artifact: ArtifactReport) {
+    w.begin_object()
+    w.field_str("name", artifact.name.clone())
+    w.field_str("result", ArtifactResult.as_str(artifact.result))
+    if artifact.detail is .Some(detail) {
         w.field_str("detail", detail.clone())
     } else {
         w.field_null("detail")
@@ -706,6 +829,12 @@ pub fn CheckReport.render_json(report: CheckReport) -> str {
             chk_write_proof_json(mut w, proof)
         }
         w.end_array()
+        w.key("artifacts")
+        w.begin_array()
+        for artifact in note.artifacts {
+            chk_write_artifact_json(mut w, artifact)
+        }
+        w.end_array()
         w.end_object()
     }
     w.end_array()
@@ -735,6 +864,10 @@ pub fn CheckReport.render_json(report: CheckReport) -> str {
     w.field_u64("failed", report.failed)
     w.field_u64("stale", report.stale)
     w.field_u64("missing", report.missing)
+    w.field_u64("artifacts", report.artifacts)
+    w.field_u64("artifacts_current", report.artifacts_current)
+    w.field_u64("artifacts_stale", report.artifacts_stale)
+    w.field_u64("artifacts_unrecorded", report.artifacts_unrecorded)
     w.end_object()
     let raw = w.finish()
     let pretty = std.json.format_pretty(raw) ?? raw

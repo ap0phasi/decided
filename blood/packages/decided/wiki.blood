@@ -62,6 +62,7 @@ priv enum FenceKind {
     SqlCheck,
     SqlReady,
     Proof,
+    Artifact,
 }
 
 priv struct FenceHeader {
@@ -137,13 +138,53 @@ priv fn parse_fence_info(note_id: str, line_no: u64, info: str) -> FenceHeader f
             message: "proof fenced blocks must be named as `proof check=<name>`",
         }
     }
+    if trimmed == "artifact" {
+        fail Error.Parse {
+            note: note_id.clone(),
+            line: line_no,
+            message: "artifact fenced blocks must be named as `artifact name=<name>`",
+        }
+    }
     let parts = std.text.split_whitespace(trimmed)
     if parts.len() == 0 {
         return FenceHeader { kind: .Ignored, name: "" }
     }
     let first = parts[0]
-    if first != "sql" && first != "proof" {
+    if first != "sql" && first != "proof" && first != "artifact" {
         return FenceHeader { kind: .Ignored, name: info.clone() }
+    }
+    if first == "artifact" {
+        if parts.len() < 2 {
+            fail Error.Parse {
+                note: note_id.clone(),
+                line: line_no,
+                message: "artifact fenced blocks must be named as `artifact name=<name>`",
+            }
+        }
+        if parts.len() > 2 {
+            fail Error.Parse {
+                note: note_id.clone(),
+                line: line_no,
+                message: "unexpected extra attributes in artifact fenced block header `$trimmed`",
+            }
+        }
+        let declaration = parts[1]
+        if !declaration.starts_with("name=") {
+            fail Error.Parse {
+                note: note_id.clone(),
+                line: line_no,
+                message: "artifact fenced block must declare `name=<name>`, found `$declaration`",
+            }
+        }
+        let raw_name = declaration[5..declaration.len()].clone()
+        if block_name_check(raw_name) is .Some(reason) {
+            fail Error.Parse {
+                note: note_id.clone(),
+                line: line_no,
+                message: "invalid artifact name `$raw_name`: $reason",
+            }
+        }
+        return FenceHeader { kind: .Artifact, name: raw_name }
     }
     if first == "proof" {
         if parts.len() < 2 {
@@ -380,6 +421,132 @@ priv fn parse_proof_block(
         harness: harness ?? "",
         sources: sources ?? [],
         command: command ?? "",
+        line: opening_line,
+    }
+}
+
+priv fn parse_artifact_sources(
+    note_id: str,
+    line_no: u64,
+    block_name: str,
+    raw: str,
+) -> Vec<str> fails { Error } {
+    let sources: Vec<str> = []
+    let segments = raw.split(",")
+    for segment in segments {
+        let source = segment.trim()
+        if source.len() == 0 {
+            fail Error.Parse {
+                note: note_id.clone(),
+                line: line_no,
+                message: "artifact block `$block_name` has an empty source path",
+            }
+        }
+        if source.starts_with("/") || source.starts_with("\\")
+            || (source.len() >= 2 && source.byte(1) == 58)
+        {
+            fail Error.Parse {
+                note: note_id.clone(),
+                line: line_no,
+                message: "artifact block `$block_name` source path `$source` must be relative to the wiki root",
+            }
+        }
+        let normalized = source.replace("\\", "/")
+        let parts = normalized.split("/")
+        for part in parts {
+            if part == ".." {
+                fail Error.Parse {
+                    note: note_id.clone(),
+                    line: line_no,
+                    message: "artifact block `$block_name` source path `$source` must not contain `..`",
+                }
+            }
+        }
+        sources.push(source.clone())
+    }
+    sources
+}
+
+priv fn parse_artifact_block(
+    note_id: str,
+    opening_line: u64,
+    name: str,
+    body: Vec<str>,
+    numbers: Vec<u64>,
+) -> ArtifactBlock fails { Error } {
+    let sources: Option<Vec<str>> = .None
+    let command: Option<str> = .None
+    for idx in 0..body.len() {
+        let raw = body[idx]
+        let trimmed = raw.trim()
+        if trimmed.len() == 0 {
+            continue
+        }
+        let line_no = numbers[idx]
+        let eq = std.text.find_sub_in(trimmed, 0, trimmed.len(), "=")
+        if eq is .None {
+            fail Error.Parse {
+                note: note_id.clone(),
+                line: line_no,
+                message: "malformed artifact block line in `$name`: expected `key = value`, found `$trimmed`",
+            }
+        }
+        let eq_pos = eq ?? 0
+        let raw_key = trimmed[0..eq_pos]
+        let raw_value = trimmed[eq_pos + 1..trimmed.len()]
+        let key = raw_key.trim()
+        let value = raw_value.trim()
+        if key.len() == 0 {
+            fail Error.Parse {
+                note: note_id.clone(),
+                line: line_no,
+                message: "malformed artifact block line in `$name`: missing key before `=`",
+            }
+        }
+        if value.len() == 0 {
+            fail Error.Parse {
+                note: note_id.clone(),
+                line: line_no,
+                message: "artifact block `$name` key `$key` must have a non-empty value",
+            }
+        }
+        if key == "command" {
+            if command.is_some() {
+                fail Error.Parse {
+                    note: note_id.clone(),
+                    line: line_no,
+                    message: "duplicate key `command` in artifact block `$name`",
+                }
+            }
+            command = .Some(value.clone())
+        } else if key == "sources" {
+            if sources.is_some() {
+                fail Error.Parse {
+                    note: note_id.clone(),
+                    line: line_no,
+                    message: "duplicate key `sources` in artifact block `$name`",
+                }
+            }
+            sources = .Some(parse_artifact_sources(note_id, line_no, name, value)?)
+        } else {
+            fail Error.Parse {
+                note: note_id.clone(),
+                line: line_no,
+                message: "unknown key `$key` in artifact block `$name`; expected command or sources",
+            }
+        }
+    }
+    if command.is_none() {
+        fail Error.Parse {
+            note: note_id.clone(),
+            line: opening_line,
+            message: "artifact block `$name` is missing required key `command`",
+        }
+    }
+    ArtifactBlock {
+        name: name.clone(),
+        command: command ?? "",
+        sources: sources ?? [],
         line: opening_line,
     }
 }
@@ -961,6 +1128,7 @@ pub fn parse_note(id: str, source: str) -> Note fails { Error } {
     let substitutions: Vec<Substitution> = []
     let sql_blocks: Vec<SqlBlock> = []
     let proof_blocks: Vec<ProofBlock> = []
+    let artifacts: Vec<ArtifactBlock> = []
     let lines = source.lines()
     let in_fence: bool = false
     let fence_ch: u8 = 0
@@ -1001,6 +1169,18 @@ pub fn parse_note(id: str, source: str) -> Note fails { Error } {
                         }
                     }
                     proof_blocks.push(block)
+                } else if fence_kind == .Artifact {
+                    let block = parse_artifact_block(id, fence_line, fence_name, fence_body, fence_numbers)?
+                    for existing in artifacts {
+                        if existing.name == block.name {
+                            fail Error.Parse {
+                                note: id.clone(),
+                                line: fence_line,
+                                message: "duplicate artifact block name `${block.name}`",
+                            }
+                        }
+                    }
+                    artifacts.push(block)
                 }
                 in_fence = false
                 fence_body.clear()
@@ -1033,6 +1213,8 @@ pub fn parse_note(id: str, source: str) -> Note fails { Error } {
             "SQL "
         } else if fence_kind == .Proof {
             "proof "
+        } else if fence_kind == .Artifact {
+            "artifact "
         } else {
             ""
         }
@@ -1050,6 +1232,7 @@ pub fn parse_note(id: str, source: str) -> Note fails { Error } {
         substitutions,
         sql_blocks,
         proof_blocks,
+        artifacts,
     }
 }
 

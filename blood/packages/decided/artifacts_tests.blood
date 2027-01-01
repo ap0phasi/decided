@@ -65,6 +65,11 @@ harness = b_holds
 sources = src/b.blood
 command = cargo test b_holds
 ```
+
+```artifact name=b-chart
+command = python chart.py
+sources = analysis/chart.py
+```
 "#,
         )?
         std.sys.write_text(std.path.join(root, "wiki/c.md"), "C value.\n")?
@@ -79,6 +84,11 @@ command = cargo test b_holds
         assert json.contains("\"id\": \"d\"")
         assert json.contains("\"value_kind\": \"derive\"")
         assert json.contains("\"check\": \"b-holds\"")
+        assert json.contains("\"artifacts\": [")
+        assert json.contains("\"name\": \"b-chart\"")
+        assert json.contains("\"command\": \"python chart.py\"")
+        assert json.contains("\"sources\": [")
+        assert json.contains("\"line\": 10")
         assert json.contains("\"kind\": \"justification\"")
         assert json.contains("\"origin\": \"wiki\"")
         assert json.contains("\"kind\": \"mention\"")

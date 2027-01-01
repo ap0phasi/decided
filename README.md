@@ -4,8 +4,12 @@ Decided keeps subjective engineering choices attached to the code they affect.
 A flat directory of Markdown notes records decisions and facts, Rust call sites
 carry typed `Decided<T>` / `Open<T>` values, named DuckDB `sql check` blocks
 test the beliefs behind the notes, named `proof check=` blocks attach proof
-obligations and freshness to notes, and `wiki check` computes status, appends
-results to an append-only ledger, and reports what needs attention.
+obligations and freshness to notes, and `artifact name=` blocks record
+provenance for human-facing evidence such as charts and reports (attention
+only, never executed or verified). `wiki check` computes status, appends
+results to an append-only ledger, and reports what needs attention including
+artifact freshness; `wiki artifact record` records artifact provenance
+explicitly.
 
 The authoritative product specification is [`SPEC.md`](SPEC.md). This
 repository is a monorepo with two implementations of that specification: the
@@ -26,22 +30,25 @@ step, runs the checks, and demonstrates failure and change propagation.
 
 - `crates/decided/` — value types, Markdown wiki parser, graph validation,
   locked-down DuckDB executor, acceptance locks, status computation, ledgers,
-  proof hashing/freshness/locks, source scanner, manifest/graph artifacts, and
-  Beads runner core.
+  proof hashing/freshness/locks, artifact provenance hashing/freshness/locks,
+  source scanner, manifest/graph artifacts, and Beads runner core.
 - `crates/decided-macros/` — `decided!`, `open!`, and `derive!` proc macros.
 - `crates/decided-cli/` — the `wiki` binary (`wiki check`, `wiki accept`,
-  `wiki prove`, `wiki graph`, `wiki manifest`, `wiki beads sync`).
+  `wiki prove`, `wiki artifact record`, `wiki graph`, `wiki manifest`,
+  `wiki beads sync`).
 - `blood/packages/decided/` — Blood core library: value carriers, wiki parser,
   graph validation, source scanner, acceptance locks, status propagation, proof
-  freshness, SQLite SQL execution, JSONL ledger, check/accept orchestration,
-  and manifest/graph artifacts.
+  freshness, artifact provenance, SQLite SQL execution, JSONL ledgers,
+  check/accept orchestration, and manifest/graph artifacts.
 - `blood/packages/decided-cli/` — the Blood `decided` CLI (`check`, `accept`,
-  `manifest`, `graph`).
+  `artifact record`, `manifest`, `graph`).
 - `blood/packages/decided-tui/` — self-contained terminal UI built on `tui`.
 - `blood/packages/decided-ui/` — self-contained native desktop UI built on `ui`.
 - `blood/README.md` — Blood workspace overview.
 - `examples/blood/worked/` — Blood worked example with call sites, wiki notes,
-  SQLite `sources.sql`, evidence, and generated artifacts.
+  evidence note/artifact provenance and chart script, SQLite `sources.sql`,
+  evidence, and generated artifacts (including `artifact-locks.json` and
+  `artifact-ledger.jsonl`).
 - `workspace.blood`, `package.lock` — Blood workspace definition and pinned
   external packages.
 - `docs/philosophy.md` — review of the approach, tensions, and open questions.
@@ -64,8 +71,9 @@ binary with an in-process SQLite backend: the `decided` core package, the
 and the `examples/blood/worked/` example. Blood call sites are pure functions
 (`decided.decided(...)`, `decided.open(...)`, `decided.derive(...)`), so note
 existence is enforced by `decided check`/source scan rather than at compile
-time. Blood SQL uses the SQLite dialect, the ledger is JSONL, and proof commands
-remain Rust-side; see [`docs/blood.md`](docs/blood.md) for the full contract
+time. Blood SQL uses the SQLite dialect, the ledger is JSONL (with a sibling
+`artifact-ledger.jsonl` for artifact provenance), and proof commands remain
+Rust-side; see [`docs/blood.md`](docs/blood.md) for the full contract
 comparison, commands, and limitations, and [`docs/philosophy.md`](docs/philosophy.md)
 for the design review.
 
@@ -82,20 +90,25 @@ Run the Blood CLI against the Blood worked example:
 ```bash
 blood run decided_cli.main -- check --root examples/blood/worked --wiki-dir wiki --sources sources.sql
 blood run decided_cli.main -- accept imu_sample_rate --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+blood run decided_cli.main -- artifact record evidence_pilot_chart --root examples/blood/worked --wiki-dir wiki
 blood run decided_cli.main -- check --release --root examples/blood/worked --wiki-dir wiki --sources sources.sql
 blood run decided_cli.main -- manifest --root examples/blood/worked --wiki-dir wiki --sources sources.sql
 blood run decided_cli.main -- graph --root examples/blood/worked --wiki-dir wiki --sources sources.sql
 ```
 
-After accepting the worked notes in dependency order, `contact_time` and
-`tank_volume` remain `PROVISIONAL`, the other notes are `OK`, draft check exits
-`0`, and release check exits `1`. `decided accept` is the only Blood path that
-writes `acceptance-locks.json`, and `decided check` appends `ledger.jsonl`; both
-live under `examples/blood/worked/plans/decided-mvp/build/` and are generated
-through the CLI/accept path, never hand-edited.
+After recording the artifact and accepting the worked notes in dependency order,
+`evidence_pilot_chart` and the other prior notes are `OK`, `contact_time` and
+`tank_volume` remain `PROVISIONAL`, artifact `pilot-chart` is `CURRENT`, draft
+check exits `0`, and release check exits `1`. `decided accept` is the only Blood
+path that writes `acceptance-locks.json`, `decided artifact record` is the only
+Blood path that writes `artifact-locks.json` and `artifact-ledger.jsonl`, and
+`decided check` appends `ledger.jsonl`; all live under
+`examples/blood/worked/plans/decided-mvp/build/` and are generated through the
+CLI/accept/record path, never hand-edited.
 
-The TUI and UI open `examples/blood/worked` by default and accept a note only on
-an explicit user action through `decided.accept`:
+The TUI and UI open `examples/blood/worked` by default, show artifact freshness
+lines/badges (`pilot-chart: CURRENT`) alongside proof freshness, and accept a
+note only on an explicit user action through `decided.accept`:
 
 ```bash
 blood run decided_tui.main -- --help
@@ -143,6 +156,19 @@ cargo run -p decided-cli -- wiki check --release
 cargo run -p decided-cli -- wiki graph
 cargo run -p decided-cli -- wiki manifest
 ```
+
+To record artifact provenance explicitly (for example on an evidence note):
+
+```bash
+cargo run -p decided-cli -- wiki artifact record <note-id>
+```
+
+Recording hashes the current note and declared sources, updates
+`artifact-locks.json` beside the acceptance lock file, and appends rows to the
+DuckDB `decided_artifact_ledger` table. It never executes the declared command
+and never writes acceptance locks. `wiki check` reports artifact freshness
+(`CURRENT`/`STALE`/`UNRECORDED`) and summary counts without changing exit
+codes.
 
 The sample IMU evidence (`evidence/imu.csv`) uses far-future timestamps so the
 rolling 7-day and 30-day checks in the worked notes stay deterministic for
@@ -206,6 +232,34 @@ database, locked configuration, external access disabled except for declared
 source paths, conservative defaults of `256MB` memory and `2` threads, and
 temporary storage disabled.
 
+### Artifact blocks
+
+Evidence notes may declare human-facing artifacts (charts, reports, generated
+images) with an `artifact name=<name>` fence:
+
+````markdown
+```artifact name=pilot-chart
+command = python analysis/pilot_chart.py --out evidence/pilot_chart.png
+sources = analysis/pilot_chart.py, evidence/imu.csv
+```
+````
+
+`command` is required and descriptive only; it is never executed. `sources` is
+optional and lists comma-separated relative paths (files or directories).
+Directories recursively hash all regular files in sorted order, skipping hidden
+directories, `target`, `worktrees`, `plans`, `vendor`, `node_modules`, `dist`,
+`out`, and symlinks. Artifact names use ASCII letters, digits, underscores, or
+hyphens and must be unique per note. Existing `[[x]]`, `![[x]]`, `{{id}}`, and
+`$id` syntax is unaffected.
+
+The evidence-note pattern is a fact note carrying the artifact block and prose
+explaining how it informed a decision, with decision notes resting on it via
+`![[evidence_note]]`. An evidence note may have no `decided!` call site.
+Artifacts record no output fields, output bytes, or output hashes; recording
+and checks never execute the command, and artifact freshness is attention only
+(it never changes decision status or exit codes). If a belief must be checked,
+use an SQL `check` over the underlying data.
+
 ## Macros and value types
 
 `Decided<T>` and `Open<T>` are transparent value carriers with a public
@@ -242,13 +296,16 @@ rejected, and callers can require explicit decision IDs with
 ```text
 wiki check [--json] [--draft|--release]
            [--wiki-dir <dir>] [--sources <path>] [--ledger <path>]
+           [--lock-file <path>] [--artifact-lock-file <path>]
 ```
 
 Defaults: `--wiki-dir wiki`, `--sources sources.sql`,
-`--ledger plans/decided-mvp/build/ledger.duckdb`, draft mode. `wiki check`
-loads and validates the wiki graph, runs a fresh source scan, uses manifest
-values for substitutions, SQL parameters, and lock hashing, executes every
-query, computes statuses, and appends every query result to the ledger.
+`--ledger plans/decided-mvp/build/ledger.duckdb`, draft mode.
+`--artifact-lock-file` defaults to `artifact-locks.json` beside the acceptance
+lock file. `wiki check` loads and validates the wiki graph, runs a fresh source
+scan, uses manifest values for substitutions, SQL parameters, and lock hashing,
+executes every query, computes statuses, and appends every query result to the
+ledger.
 
 Statuses follow deterministic precedence. A non-`PASS` proof is evaluated
 first and marks its note `FAIL` even when the note also has open/provisional
@@ -358,6 +415,40 @@ commands. Its JSON report includes a `proofs` list per note plus summary counts
 dependents. Missing/unreadable stored source inputs report `STALE` after a
 stored pass, `FAIL` for a stored failure, and `MISSING` when never run.
 
+### Artifact provenance and `wiki artifact record`
+
+Artifacts record provenance for human-facing evidence; they are not verifiable
+claims. The latest record per note/artifact is stored in `artifact-locks.json`
+(default beside `acceptance-locks.json`, schema `decided.artifact-locks.v1`,
+keyed `<note_id>:<artifact_name>`) with `note_id`, `artifact_name`, `command`,
+`sources`, `note_hash`, `source_hashes`, `input_hash`, `recorded_at`,
+`recorded_by`, and `git_commit`. The canonical input hash schema
+`decided.artifact-input-hash.v1` uses the same length-delimited framing as
+locks/proofs and covers the schema, note ID, artifact name, command, sorted
+source declarations, note hash, and sorted `(file_path, file_digest)` pairs.
+
+```text
+wiki artifact record <note-id> [--name <name>] [--json] [--wiki-dir <dir>]
+                     [--root <dir>] [--ledger <path>] [--lock-file <path>]
+                     [--artifact-lock-file <path>] [--recorded-by <name>]
+```
+
+Recording is explicit only. `--name` selects one artifact block; the default
+records every artifact block on the note. It hashes the current note and
+sources, updates `artifact-locks.json` (override with
+`--artifact-lock-file`), and appends rows to the append-only DuckDB
+`decided_artifact_ledger` table in the configured ledger database. It never
+executes the declared command and never writes acceptance locks.
+
+Freshness is `CURRENT` (inputs and note match the latest record), `STALE` (the
+note, declaration, or a source changed, or a source is missing/unreadable), or
+`UNRECORDED` (never recorded). `wiki check` reports per-note artifacts and
+summary counts `artifacts`, `artifacts_current`, `artifacts_stale`, and
+`artifacts_unrecorded` in human and JSON output without executing commands.
+Artifact freshness is attention only: it never changes `Status`,
+`StatusGraph`, `check_failures`, `release_rejected`, or exit codes, and
+`--release` behavior is unchanged.
+
 ## Graph and manifest outputs
 
 ```text
@@ -369,13 +460,14 @@ Outputs default under `plans/decided-mvp/build/` (overridden by
 `DECIDED_ARTIFACT_ROOT` or `--artifact-root`):
 
 - `graph.json` (`decided.graph.v1`) — nodes for every note plus
-  `value_kind`/`code_site` and `proof_obligations`, wiki edges (mentions,
+  `value_kind`/`code_site`, `proof_obligations`, and additive `artifacts`
+  metadata (`name`, `command`, `sources`, `line`), wiki edges (mentions,
   justification, prose substitution, SQL parameter), code `data_flow` edges,
   and scanned `admissible_ranges`.
 - `manifest.json` (`decided.manifest.v1`) — one entry per `decided!`, `open!`,
   or `derive!` site with ID, kind, value, unit when present, code site, captured
   expression/arguments, and upstream IDs, plus `admissible_ranges` from Rust
-  `impl Admissible` blocks.
+  `impl Admissible` blocks. Manifest entries are unchanged by artifacts.
 
 `--scan <path>` is repeatable for custom Rust source roots; the default is the
 current directory. Both commands validate the wiki graph and macro call sites
@@ -547,8 +639,9 @@ The MVP preserves the full input target `dw-uck` scope from `SPEC.md` and the
 requirements artifact: value types and macros, wiki parsing and graph
 validation, locked-down DuckDB execution, acceptance locks and status
 computation, `wiki check` plus append-only ledger, generated graph/manifest,
-open decisions and ready queries, deduplicating Beads runner, worked examples,
-docs, and tests. Nothing from the input target is silently dropped.
+open decisions and ready queries, proof obligations/freshness, artifact
+provenance locks/freshness, deduplicating Beads runner, worked examples, docs,
+and tests. Nothing from the input target is silently dropped.
 
 Explicitly out of scope for the MVP:
 
@@ -556,6 +649,10 @@ Explicitly out of scope for the MVP:
   verification) is out of scope; Decided includes only the in-repo
   proof-obligation contract, freshness, ledger, locks, and arbitrary proof
   commands such as the self-contained microgrid checker.
+- Artifact command execution, output-byte or output-hash storage/verification,
+  and automated chart checks are out of scope. Artifacts record descriptive
+  provenance only and never gate decisions, status, or exit codes; Beads does
+  not map stale or unrecorded artifacts yet.
 - Choosing or integrating an external graph/sign-off tool (throughline,
   Doorstop) or a version-control provenance layer such as DeltaDB.
 - Production UI/dashboard, Gantt chart rendering, or a full schedule engine
@@ -578,6 +675,9 @@ Open questions retained from the requirements:
 - External verifier choice and external graph/provenance tooling are deferred.
 - CLI flag names/formats and DuckDB resource-limit values are implementation
   choices documented above (`256MB`, `2` threads, temporary storage disabled).
+- Artifact provenance is a trusted log of claimed command text and note/source
+  hashes, not proof that an output was produced; stale artifacts are attention
+  only, and optional Beads attention or UI output display is future work.
 
 ## Testing and verification
 
@@ -586,7 +686,8 @@ fixtures, CLI integration tests, worked-example tests, and end-to-end fixtures.
 Coverage includes parsing, macros/build checks, unknown IDs, justification
 cycles, SQL pass/fail/missing-data/error outcomes, DuckDB lockdown, lock/status
 transitions, ledger appends, graph/manifest output, ready queries, draft versus
-release behavior, and Beads runner deduplication and no-loosening behavior.
+release behavior, proof freshness, artifact provenance hashing/freshness/
+recording, and Beads runner deduplication and no-loosening behavior.
 
 ## License
 

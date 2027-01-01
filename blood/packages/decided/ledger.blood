@@ -1,6 +1,7 @@
 namespace decided
 
 pub const DEFAULT_LEDGER_FILE: str = "plans/decided-mvp/build/ledger.jsonl"
+pub const DEFAULT_ARTIFACT_LEDGER_FILE: str = "plans/decided-mvp/build/artifact-ledger.jsonl"
 
 @derive(Show, Eq)
 pub struct LedgerRow {
@@ -14,6 +15,21 @@ pub struct LedgerRow {
     pub decision_status: Option<str>,
     pub git_commit: str,
     pub data_snapshot: str,
+}
+
+@derive(Show, Eq)
+pub struct ArtifactLedgerRow {
+    pub run_timestamp: str,
+    pub run_id: str,
+    pub note_id: str,
+    pub artifact_name: str,
+    pub command: str,
+    pub sources_json: str,
+    pub note_hash: str,
+    pub source_hashes_json: str,
+    pub input_hash: str,
+    pub recorded_by: str,
+    pub git_commit: str,
 }
 
 priv fn ldg_object_field(value: std.json.Value, key: str) -> Option<std.json.Value> {
@@ -74,6 +90,22 @@ priv fn ldg_row_to_json(row: LedgerRow) -> std.json.Value {
     }
     obj.push("git_commit", std.json.Value.Str { value: row.git_commit.clone() })
     obj.push("data_snapshot", std.json.Value.Str { value: row.data_snapshot.clone() })
+    obj.finish()
+}
+
+priv fn aldg_row_to_json(row: ArtifactLedgerRow) -> std.json.Value {
+    let obj = std.json.object()
+    obj.push("run_timestamp", std.json.Value.Str { value: row.run_timestamp.clone() })
+    obj.push("run_id", std.json.Value.Str { value: row.run_id.clone() })
+    obj.push("note_id", std.json.Value.Str { value: row.note_id.clone() })
+    obj.push("artifact_name", std.json.Value.Str { value: row.artifact_name.clone() })
+    obj.push("command", std.json.Value.Str { value: row.command.clone() })
+    obj.push("sources_json", std.json.Value.Str { value: row.sources_json.clone() })
+    obj.push("note_hash", std.json.Value.Str { value: row.note_hash.clone() })
+    obj.push("source_hashes_json", std.json.Value.Str { value: row.source_hashes_json.clone() })
+    obj.push("input_hash", std.json.Value.Str { value: row.input_hash.clone() })
+    obj.push("recorded_by", std.json.Value.Str { value: row.recorded_by.clone() })
+    obj.push("git_commit", std.json.Value.Str { value: row.git_commit.clone() })
     obj.finish()
 }
 
@@ -158,6 +190,94 @@ pub fn read_ledger(path: str) -> Vec<LedgerRow> needs { std.sys.Fs } fails { Err
             decision_status: ldg_optional_str(parsed, "decision_status")?,
             git_commit: ldg_required_str(parsed, "git_commit")?,
             data_snapshot: ldg_required_str(parsed, "data_snapshot")?,
+        }
+        rows.push(row)
+    }
+    rows
+}
+
+pub fn append_artifact_ledger(path: str, rows: Vec<ArtifactLedgerRow>) needs { std.sys.Fs } fails { Error } {
+    if rows.len() == 0 {
+        return
+    }
+    let parent_opt = std.path.parent_view(path)
+    if parent_opt is .Some(parent_view) {
+        let parent = parent_view.to_owned()
+        if parent.len() > 0 && parent != "." {
+            try {
+                std.sys.Fs.make_dir_all(parent)?
+            } catch {
+                std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to create artifact ledger directory ($kind)" },
+            }
+        }
+    }
+    let present = try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to check artifact ledger file ($kind)" },
+    }
+    let out = ""
+    if present {
+        let existing = try { std.sys.Fs.read_text(path)? } catch {
+            std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to read artifact ledger file ($kind)" },
+            _ => fail Error.Invalid { message: "artifact ledger file is not valid UTF-8" },
+        }
+        out.push(existing)
+        if out.len() > 0 && !out.ends_with("\n") {
+            out.push("\n")
+        }
+    }
+    for row in rows {
+        let line = aldg_row_to_json(row).encode()
+        out.push(line)
+        out.push("\n")
+    }
+    try {
+        std.sys.write_text(path, out)?
+    } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to write artifact ledger file ($kind)" },
+    }
+}
+
+pub fn read_artifact_ledger(path: str) -> Vec<ArtifactLedgerRow> needs { std.sys.Fs } fails { Error } {
+    let present = try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to check artifact ledger file ($kind)" },
+    }
+    if !present {
+        return []
+    }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to read artifact ledger file ($kind)" },
+        _ => fail Error.Invalid { message: "artifact ledger file is not valid UTF-8" },
+    }
+    let rows: Vec<ArtifactLedgerRow> = []
+    let lines = text.lines()
+    let line_no: u64 = 0
+    for line in lines {
+        line_no += 1
+        let trimmed = line.trim()
+        if trimmed.len() == 0 {
+            continue
+        }
+        let parsed_result = try std.json.Value.parse(trimmed)
+        let parsed = match parsed_result {
+            .Ok(value) => value,
+            .Err(_) => fail Error.Invalid { message: "malformed artifact ledger line $line_no" },
+        }
+        match parsed {
+            .Object { .. } => {},
+            _ => fail Error.Invalid { message: "artifact ledger line $line_no must be a JSON object" },
+        }
+        let row = ArtifactLedgerRow {
+            run_timestamp: ldg_required_str(parsed, "run_timestamp")?,
+            run_id: ldg_required_str(parsed, "run_id")?,
+            note_id: ldg_required_str(parsed, "note_id")?,
+            artifact_name: ldg_required_str(parsed, "artifact_name")?,
+            command: ldg_required_str(parsed, "command")?,
+            sources_json: ldg_required_str(parsed, "sources_json")?,
+            note_hash: ldg_required_str(parsed, "note_hash")?,
+            source_hashes_json: ldg_required_str(parsed, "source_hashes_json")?,
+            input_hash: ldg_required_str(parsed, "input_hash")?,
+            recorded_by: ldg_required_str(parsed, "recorded_by")?,
+            git_commit: ldg_required_str(parsed, "git_commit")?,
         }
         rows.push(row)
     }

@@ -2,7 +2,7 @@
 
 A small Blood CLI over the `decided` Blood core package. It mirrors the
 operator-facing parts of the Rust `wiki` CLI: `check`, explicit `accept`,
-`manifest`, and `graph`.
+explicit `artifact record`, `manifest`, and `graph`.
 
 ## Running
 
@@ -32,13 +32,15 @@ Options may appear in any order and accept `--flag value` or `--flag=value`.
 ```sh
 decided check [--draft|--release] [--json] [--root <dir>] [--wiki-dir <dir>]
               [--sources <path>] [--ledger <path>] [--lock-file <path>]
-              [--scan <dir>] [--as-of <timestamp>]
+              [--artifact-lock-file <path>] [--scan <dir>] [--as-of <timestamp>]
 ```
 
 Builds `decided.CheckOptions`, calls `decided.check(options)`, and prints
 `report.render_human()` or `report.render_json()`. The exit status is
 `report.exit_code()` (0 success, 1 check failure or release-rejected
-provisional decision).
+provisional decision). Artifact freshness (`CURRENT`/`STALE`/`UNRECORDED`) and
+summary counts `artifacts`, `artifacts_current`, `artifacts_stale`, and
+`artifacts_unrecorded` appear in the report but never change the exit status.
 
 Paths are resolved relative to `--root` by the core check implementation:
 
@@ -47,6 +49,7 @@ Paths are resolved relative to `--root` by the core check implementation:
 - `--sources` defaults to `sources.sql` (`<root>/sources.sql`).
 - `--ledger` defaults to `plans/decided-mvp/build/ledger.jsonl` under root.
 - `--lock-file` defaults to `plans/decided-mvp/build/acceptance-locks.json` under root.
+- `--artifact-lock-file` defaults to `artifact-locks.json` beside the acceptance lock file.
 - `--scan` defaults to `--root`.
 - `--as-of` fixes the timestamp substituted for SQL `$as_of`.
 
@@ -64,6 +67,25 @@ the Blood equivalent of `wiki accept`. `--sources` is accepted for CLI parity
 and ignored because acceptance only hashes the note, code value, and
 dependencies.
 
+### `artifact record`
+
+```sh
+decided artifact record <note-id> [--name <name>] [--json] [--root <dir>]
+                         [--wiki-dir <dir>] [--ledger <path>]
+                         [--lock-file <path>] [--artifact-lock-file <path>]
+                         [--recorded-by <name>]
+```
+
+Calls `decided.record_artifacts(RecordOptions { ... })` and prints the human or
+JSON recording report. `--name` selects one artifact block; the default records
+every artifact block on the note. Recording hashes the current note content and
+declared sources, updates `artifact-locks.json` (schema
+`decided.artifact-locks.v1`), and appends rows to `artifact-ledger.jsonl` beside
+`ledger.jsonl` (default `plans/decided-mvp/build/artifact-ledger.jsonl`). It
+uses `--recorded-by`, then `USER`/`USERNAME`, then `"decided artifact record"`.
+It never executes the declared `command` and never writes acceptance locks; this
+is the only Blood path that writes artifact locks and the artifact ledger.
+
 ### `manifest` and `graph`
 
 ```sh
@@ -74,6 +96,8 @@ decided graph [same options]
 
 These load and validate the wiki, scan sources, validate call sites, and write
 `decided.manifest.v1` (`manifest.json`) or `decided.graph.v1` (`graph.json`).
+Graph nodes include additive `artifacts` metadata (`name`, `command`,
+`sources`, `line`) for artifact blocks; manifest entries are unchanged.
 They do not load SQL sources or touch the ledger. Output defaults to
 `<artifact-root>/manifest.json` or `<artifact-root>/graph.json`, with
 `--artifact-root` defaulting to `plans/decided-mvp/build` under root. The

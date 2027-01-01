@@ -2,8 +2,9 @@
 
 A self-contained terminal UI over the `decided` Blood core package. It runs a
 check against a wiki, lists notes with their statuses, shows the selected
-note's prose, links, and any SQL/proof results, and reloads or accepts the
-selected note explicitly through `decided.check` and `decided.accept`.
+note's prose, links, SQL/proof results, and artifact freshness, and reloads or
+accepts the selected note explicitly through `decided.check` and
+`decided.accept`.
 
 ## Running
 
@@ -50,8 +51,10 @@ prints usage and exits 0 before opening the terminal.
   press `Enter`/`Space` to select. The list scrolls to keep the selection
   visible.
 - Right panel shows the selected note id, status, rests-on/related links, the
-  note source (rendered as untrusted text), and SQL check/ready plus proof
-  results in source order.
+  note source (rendered as untrusted text), SQL check/ready results, proof
+  freshness, and artifact freshness lines (`artifact <name>: CURRENT`,
+  `STALE`, or `UNRECORDED`, with detail). Artifact lines are attention only and
+  never change the note's status or exit code.
 - Footer shows key hints and feedback messages (`reloaded`, `accepted <id>
   <hash-prefix>`, error text).
 - `q` or `Esc` quits; `Ctrl-C` also quits through the runtime.
@@ -69,9 +72,9 @@ blood test
 ```
 
 Tests are headless through `tui.TestApp<Msg>` and use temporary fixtures, so
-they do not touch the worked example's locks or ledger. They cover CLI parsing,
-drawing and selection, explicit acceptance writing a lock and reloading status,
-and key handling.
+they do not touch the worked example's locks or ledgers. They cover CLI parsing,
+drawing and selection, artifact freshness display, explicit acceptance writing a
+lock and reloading status, and key handling.
 
 ## Manifest
 

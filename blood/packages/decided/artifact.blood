@@ -1,0 +1,866 @@
+namespace decided
+
+pub const ARTIFACT_LOCK_SCHEMA: str = "decided.artifact-locks.v1"
+pub const ARTIFACT_INPUT_HASH_SCHEMA: str = "decided.artifact-input-hash.v1"
+pub const DEFAULT_ARTIFACT_LOCK_FILE_NAME: str = "artifact-locks.json"
+pub const DEFAULT_ARTIFACT_LEDGER_FILE_NAME: str = "artifact-ledger.jsonl"
+
+@derive(Copy, Show, Eq)
+pub enum ArtifactResult {
+    Current,
+    Stale,
+    Unrecorded,
+}
+
+pub fn ArtifactResult.as_str(result: ArtifactResult) -> str {
+    match result {
+        .Current => "CURRENT",
+        .Stale => "STALE",
+        .Unrecorded => "UNRECORDED",
+    }
+}
+
+pub struct ArtifactRecord {
+    pub note_id: str,
+    pub artifact_name: str,
+    pub command: str,
+    pub sources: Vec<str>,
+    pub note_hash: str,
+    pub source_hashes: Map<str, str>,
+    pub input_hash: str,
+    pub recorded_at: str,
+    pub recorded_by: str,
+    pub git_commit: str,
+}
+
+pub struct ArtifactInputHash {
+    pub note_hash: str,
+    pub source_hashes: Map<str, str>,
+    pub input_hash: str,
+}
+
+pub struct ArtifactLockFile {
+    pub schema: str,
+    pub records: Map<str, ArtifactRecord>,
+}
+
+pub fn artifact_record_key(note_id: str, artifact_name: str) -> str {
+    "$note_id:$artifact_name"
+}
+
+pub fn artifact_lock_path(acceptance_lock_file: str) -> str {
+    let parent = std.path.parent_view(acceptance_lock_file)
+    if parent is .Some(view_parent) {
+        let parent_str = view_parent.to_owned()
+        if parent_str.len() > 0 && parent_str != "." {
+            return std.path.join(parent_str, DEFAULT_ARTIFACT_LOCK_FILE_NAME)
+        }
+    }
+    DEFAULT_ARTIFACT_LOCK_FILE_NAME.clone()
+}
+
+pub fn default_artifact_lock_path() -> str {
+    std.path.join(DEFAULT_ARTIFACT_ROOT, DEFAULT_ARTIFACT_LOCK_FILE_NAME)
+}
+
+pub fn artifact_ledger_path(ledger_path: str) -> str {
+    let parent = std.path.parent_view(ledger_path)
+    if parent is .Some(view_parent) {
+        let parent_str = view_parent.to_owned()
+        if parent_str.len() > 0 && parent_str != "." {
+            return std.path.join(parent_str, DEFAULT_ARTIFACT_LEDGER_FILE_NAME)
+        }
+    }
+    DEFAULT_ARTIFACT_LEDGER_FILE_NAME.clone()
+}
+
+pub fn default_artifact_ledger_path() -> str {
+    std.path.join(DEFAULT_ARTIFACT_ROOT, DEFAULT_ARTIFACT_LEDGER_FILE_NAME)
+}
+
+pub fn ArtifactLockFile.new() -> ArtifactLockFile {
+    ArtifactLockFile { schema: ARTIFACT_LOCK_SCHEMA.clone(), records: Map.new<str, ArtifactRecord>() }
+}
+
+pub fn ArtifactLockFile.insert_record(mut file: ArtifactLockFile, record: ArtifactRecord) {
+    let key = artifact_record_key(record.note_id, record.artifact_name)
+    file.records.insert(key, record.clone())
+}
+
+pub fn ArtifactLockFile.record(file: ArtifactLockFile, note_id: str, artifact_name: str) -> Option<ArtifactRecord> {
+    let key = artifact_record_key(note_id, artifact_name)
+    file.records.get_cloned_str(key)
+}
+
+priv fn artifact_normalize_label(path: str) -> str {
+    let normalized = path.replace("\\", "/")
+    let end = normalized.len()
+    while end > 1 && normalized.byte(end - 1) == 47 {
+        end -= 1
+    }
+    normalized[0..end].clone()
+}
+
+priv struct ArtifactFileDigest {
+    label: str,
+    digest: str,
+}
+
+priv fn artifact_sorted_file_digests(entries: Vec<ArtifactFileDigest>) -> Vec<ArtifactFileDigest> {
+    let out: Vec<ArtifactFileDigest> = []
+    for entry in entries {
+        let item = entry.clone()
+        let idx = out.len()
+        let placed: bool = false
+        for i in 0..out.len() {
+            if !placed && (out[i].label > item.label
+                || (out[i].label == item.label && out[i].digest > item.digest))
+            {
+                idx = i
+                placed = true
+            }
+        }
+        out.push(item.clone())
+        let k = out.len() - 1
+        while k > idx {
+            out[k] = out[k - 1].clone()
+            k -= 1
+        }
+        out[idx] = item
+    }
+    out
+}
+
+priv fn artifact_excluded_dir(name: str) -> bool {
+    name.starts_with(".")
+        || name == "target"
+        || name == "worktrees"
+        || name == "plans"
+        || name == "vendor"
+        || name == "node_modules"
+        || name == "dist"
+        || name == "out"
+}
+
+priv fn artifact_collect_labels(
+    dir: str,
+    label: str,
+    mut out: Vec<str>,
+) needs { std.sys.Fs } fails { Error } {
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { path, kind } => fail Error.UnreadableSource {
+            source: label.clone(),
+            message: "failed to list directory ($kind)",
+        },
+    }
+    for entry in entries {
+        let name = entry.name
+        let child_label = if label.len() == 0 {
+            name.clone()
+        } else {
+            let s = label.clone()
+            s.push("/")
+            s.push(name)
+            s
+        }
+        if entry.kind == std.sys.FileKind.Dir {
+            if artifact_excluded_dir(name) {
+                continue
+            }
+            let child_abs = std.path.join(dir, name)
+            artifact_collect_labels(child_abs, child_label, mut out)?
+        } else if entry.kind == std.sys.FileKind.File {
+            out.push(child_label)
+        }
+    }
+}
+
+pub fn compute_artifact_input_hash(
+    note_id: str,
+    block: ArtifactBlock,
+    note_source: str,
+    root: str,
+) -> ArtifactInputHash needs { std.sys.Fs } fails { Error } {
+    let payload = std.bytes.Bytes.new()
+    append_field_str(mut payload, "schema", ARTIFACT_INPUT_HASH_SCHEMA)
+    append_field_str(mut payload, "note_id", note_id)
+    append_field_str(mut payload, "artifact_name", block.name)
+    append_field_str(mut payload, "command", block.command)
+    let declared_sources = block.sources.clone()
+    declared_sources.sort()
+    for source in declared_sources {
+        append_field_str(mut payload, "source", source)
+    }
+    let note_hash = hash_note_content(note_source)
+    append_field_str(mut payload, "note_hash", note_hash)
+    let entries: Vec<ArtifactFileDigest> = []
+    for source in block.sources.clone() {
+        let source_path = std.path.join(root, source)
+        let stat_result = try { std.sys.Fs.stat(source_path)? } catch {
+            std.sys.IoError { path, kind } => {
+                if kind == std.sys.IoKind.NotFound {
+                    fail Error.MissingSource { source: source.clone() }
+                } else {
+                    fail Error.UnreadableSource {
+                        source: source.clone(),
+                        message: "failed to stat artifact source",
+                    }
+                }
+            },
+        }
+        if stat_result.kind == std.sys.FileKind.File {
+            let bytes = try { std.sys.Fs.read(source_path)? } catch {
+                std.sys.IoError { path, kind } => fail Error.UnreadableSource {
+                    source: source.clone(),
+                    message: "failed to read artifact source",
+                },
+            }
+            entries.push(ArtifactFileDigest {
+                label: artifact_normalize_label(source),
+                digest: sha256_digest_bytes(bytes),
+            })
+        } else if stat_result.kind == std.sys.FileKind.Dir {
+            let labels: Vec<str> = []
+            let base_label = artifact_normalize_label(source)
+            artifact_collect_labels(source_path, base_label, mut labels)?
+            labels.sort()
+            for label in move labels {
+                let file_path = std.path.join(root, label)
+                let bytes = try { std.sys.Fs.read(file_path)? } catch {
+                    std.sys.IoError { path, kind } => fail Error.UnreadableSource {
+                        source: source.clone(),
+                        message: "failed to read artifact source file",
+                    },
+                }
+                entries.push(ArtifactFileDigest {
+                    label,
+                    digest: sha256_digest_bytes(bytes),
+                })
+            }
+        } else {
+            fail Error.UnreadableSource {
+                source: source.clone(),
+                message: "source path is neither a file nor a directory",
+            }
+        }
+    }
+    let sorted = artifact_sorted_file_digests(entries)
+    let last_label = ""
+    let last_digest = ""
+    let has_last: bool = false
+    let source_hashes: Map<str, str> = Map.new()
+    for entry in sorted {
+        if !has_last || entry.label != last_label || entry.digest != last_digest {
+            append_field_str(mut payload, "file_path", entry.label)
+            append_field_str(mut payload, "file_digest", entry.digest)
+            last_label = entry.label.clone()
+            last_digest = entry.digest.clone()
+            has_last = true
+            source_hashes.insert(entry.label.clone(), entry.digest.clone())
+        }
+    }
+    let input_hash = sha256_digest_bytes(payload.view_of())
+    ArtifactInputHash {
+        note_hash,
+        source_hashes,
+        input_hash,
+    }
+}
+
+pub fn freshness_with_detail(
+    file: ArtifactLockFile,
+    note_id: str,
+    block: ArtifactBlock,
+    note_source: str,
+    root: str,
+) -> (ArtifactResult, Option<str>) needs { std.sys.Fs } {
+    ArtifactLockFile.freshness_with_detail(file, note_id, block, note_source, root)
+}
+
+pub fn ArtifactLockFile.freshness_with_detail(
+    file: ArtifactLockFile,
+    note_id: str,
+    block: ArtifactBlock,
+    note_source: str,
+    root: str,
+) -> (ArtifactResult, Option<str>) needs { std.sys.Fs } {
+    let record = ArtifactLockFile.record(file, note_id, block.name)
+    if record is .None {
+        return (ArtifactResult.Unrecorded, .None)
+    }
+    let stored = record ?? ArtifactRecord {
+        note_id: "",
+        artifact_name: "",
+        command: "",
+        sources: [],
+        note_hash: "",
+        source_hashes: Map.new<str, str>(),
+        input_hash: "",
+        recorded_at: "",
+        recorded_by: "",
+        git_commit: "",
+    }
+    let hash_result = try compute_artifact_input_hash(note_id, block, note_source, root)
+    match hash_result {
+        .Ok(current) => {
+            if current.input_hash == stored.input_hash {
+                (ArtifactResult.Current, .None)
+            } else {
+                (ArtifactResult.Stale, .Some("artifact inputs changed since the last recorded provenance"))
+            }
+        },
+        .Err(e) => (ArtifactResult.Stale, .Some("artifact input error: ${Error.describe(e)}")),
+    }
+}
+
+pub fn ArtifactLockFile.freshness(
+    file: ArtifactLockFile,
+    note_id: str,
+    block: ArtifactBlock,
+    note_source: str,
+    root: str,
+) -> (ArtifactResult, Option<str>) needs { std.sys.Fs } {
+    ArtifactLockFile.freshness_with_detail(file, note_id, block, note_source, root)
+}
+
+pub fn record_artifact(
+    note_id: str,
+    block: ArtifactBlock,
+    note_source: str,
+    root: str,
+    recorded_at: str,
+    recorded_by: str,
+    git_commit: str,
+) -> ArtifactRecord needs { std.sys.Fs } fails { Error } {
+    let current = compute_artifact_input_hash(note_id, block.clone(), note_source, root)?
+    ArtifactRecord {
+        note_id: note_id.clone(),
+        artifact_name: block.name.clone(),
+        command: block.command.clone(),
+        sources: block.sources.clone(),
+        note_hash: current.note_hash,
+        source_hashes: current.source_hashes,
+        input_hash: current.input_hash,
+        recorded_at: recorded_at.clone(),
+        recorded_by: recorded_by.clone(),
+        git_commit: git_commit.clone(),
+    }
+}
+
+priv fn artifact_write_record(mut w: std.json.Writer, record: ArtifactRecord) {
+    w.begin_object()
+    w.field_str("note_id", record.note_id.clone())
+    w.field_str("artifact_name", record.artifact_name.clone())
+    w.field_str("command", record.command.clone())
+    w.key("sources")
+    w.begin_array()
+    for source in record.sources {
+        w.str(source)
+    }
+    w.end_array()
+    w.field_str("note_hash", record.note_hash.clone())
+    w.key("source_hashes")
+    w.begin_object()
+    let paths = record.source_hashes.keys()
+    paths.sort()
+    for path in paths {
+        let digest = record.source_hashes.get_cloned_str(path) ?? ""
+        w.field_str(path.clone(), digest)
+    }
+    w.end_object()
+    w.field_str("input_hash", record.input_hash.clone())
+    w.field_str("recorded_at", record.recorded_at.clone())
+    w.field_str("recorded_by", record.recorded_by.clone())
+    w.field_str("git_commit", record.git_commit.clone())
+    w.end_object()
+}
+
+pub fn ArtifactLockFile.to_json(file: ArtifactLockFile) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("schema", file.schema.clone())
+    w.key("records")
+    w.begin_object()
+    let keys = file.records.keys()
+    keys.sort()
+    for key in keys {
+        let record = file.records.get_cloned_str(key)
+        if record is .Some(found) {
+            w.key(key.clone())
+            artifact_write_record(mut w, found)
+        }
+    }
+    w.end_object()
+    w.end_object()
+    let raw = w.finish()
+    let pretty = std.json.format_pretty(raw) ?? raw
+    pretty.push("\n")
+    pretty
+}
+
+priv fn artifact_parse_sources(value: std.json.Value) -> Vec<str> fails { Error } {
+    let sources: Vec<str> = []
+    match value {
+        .List { items } => {
+            let count = items.len()
+            for i in 0..count {
+                match items.get(i) {
+                    .Str { value: text } => sources.push(text.clone()),
+                    _ => fail Error.MalformedLock { message: "artifact record sources must be strings" },
+                }
+            }
+        },
+        _ => fail Error.MalformedLock { message: "artifact record sources must be an array" },
+    }
+    sources
+}
+
+priv fn artifact_parse_source_hashes(value: std.json.Value) -> Map<str, str> fails { Error } {
+    let hashes: Map<str, str> = Map.new()
+    match value {
+        .Object { keys, values } => {
+            let count = std.num.min(keys.len(), values.len())
+            for i in 0..count {
+                let path = keys[i].clone()
+                match values[i] {
+                    .Str { value: digest } => hashes.insert(path, digest.clone()),
+                    _ => fail Error.MalformedLock {
+                        message: "artifact record source_hashes values must be strings",
+                    },
+                }
+            }
+        },
+        _ => fail Error.MalformedLock { message: "artifact record source_hashes must be an object" },
+    }
+    hashes
+}
+
+priv fn artifact_parse_record(value: std.json.Value) -> ArtifactRecord fails { Error } {
+    match value {
+        .Object { .. } => {}
+        _ => fail Error.MalformedLock { message: "artifact record must be an object" },
+    }
+    let note_id = object_str_field(value, "note_id")
+    if note_id is .None {
+        fail Error.MalformedLock { message: "artifact record is missing note_id" }
+    }
+    let artifact_name = object_str_field(value, "artifact_name")
+    if artifact_name is .None {
+        fail Error.MalformedLock { message: "artifact record is missing artifact_name" }
+    }
+    let command = object_str_field(value, "command")
+    if command is .None {
+        fail Error.MalformedLock { message: "artifact record is missing command" }
+    }
+    let sources_field = object_field(value, "sources")
+    if sources_field is .None {
+        fail Error.MalformedLock { message: "artifact record is missing sources" }
+    }
+    let sources = artifact_parse_sources(sources_field ?? std.json.Value.Null)?
+    let note_hash = object_str_field(value, "note_hash")
+    if note_hash is .None {
+        fail Error.MalformedLock { message: "artifact record is missing note_hash" }
+    }
+    let hashes_field = object_field(value, "source_hashes")
+    if hashes_field is .None {
+        fail Error.MalformedLock { message: "artifact record is missing source_hashes" }
+    }
+    let source_hashes = artifact_parse_source_hashes(hashes_field ?? std.json.Value.Null)?
+    let input_hash = object_str_field(value, "input_hash")
+    if input_hash is .None {
+        fail Error.MalformedLock { message: "artifact record is missing input_hash" }
+    }
+    let recorded_at = object_str_field(value, "recorded_at")
+    if recorded_at is .None {
+        fail Error.MalformedLock { message: "artifact record is missing recorded_at" }
+    }
+    let recorded_by = object_str_field(value, "recorded_by")
+    if recorded_by is .None {
+        fail Error.MalformedLock { message: "artifact record is missing recorded_by" }
+    }
+    let git_commit = object_str_field(value, "git_commit")
+    if git_commit is .None {
+        fail Error.MalformedLock { message: "artifact record is missing git_commit" }
+    }
+    ArtifactRecord {
+        note_id: note_id ?? "",
+        artifact_name: artifact_name ?? "",
+        command: command ?? "",
+        sources,
+        note_hash: note_hash ?? "",
+        source_hashes,
+        input_hash: input_hash ?? "",
+        recorded_at: recorded_at ?? "",
+        recorded_by: recorded_by ?? "",
+        git_commit: git_commit ?? "",
+    }
+}
+
+pub fn ArtifactLockFile.from_json(json: str) -> ArtifactLockFile fails { Error } {
+    let parsed = try { std.json.Value.parse(json)? } catch {
+        std.json.Bad { .. } => fail Error.MalformedLock { message: "invalid artifact lock JSON" },
+    }
+    match parsed {
+        .Object { .. } => {}
+        _ => fail Error.MalformedLock { message: "artifact lock root must be an object" },
+    }
+    let schema = object_str_field(parsed, "schema")
+    if schema is .None {
+        fail Error.MalformedLock { message: "artifact lock is missing schema" }
+    }
+    let schema_value = schema ?? ""
+    if schema_value != ARTIFACT_LOCK_SCHEMA {
+        fail Error.UnsupportedSchema { found: schema_value }
+    }
+    let records: Map<str, ArtifactRecord> = Map.new()
+    match object_field(parsed, "records") {
+        .None => {},
+        .Some(records_value) => match records_value {
+            .Object { keys, values } => {
+                let count = std.num.min(keys.len(), values.len())
+                for i in 0..count {
+                    let key = keys[i].clone()
+                    let record = artifact_parse_record(values[i].clone())?
+                    records.insert(key, record)
+                }
+            },
+            .Null => {},
+            _ => fail Error.MalformedLock { message: "artifact lock records must be an object" },
+        },
+    }
+    ArtifactLockFile { schema: schema_value, records }
+}
+
+pub fn load_artifact_lock_file(path: str) -> ArtifactLockFile needs { std.sys.Fs } fails { Error } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to read artifact lock file ($kind)" },
+        _ => fail Error.MalformedLock { message: "artifact lock file is not valid UTF-8" },
+    }
+    ArtifactLockFile.from_json(text)?
+}
+
+pub fn load_artifact_lock_file_or_default(path: str) -> ArtifactLockFile needs { std.sys.Fs } fails { Error } {
+    let present = try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to check artifact lock file ($kind)" },
+    }
+    if !present {
+        return ArtifactLockFile.new()
+    }
+    load_artifact_lock_file(path)?
+}
+
+pub fn save_artifact_lock_file(path: str, file: ArtifactLockFile) needs { std.sys.Fs } fails { Error } {
+    if file.schema != ARTIFACT_LOCK_SCHEMA {
+        fail Error.UnsupportedSchema { found: file.schema.clone() }
+    }
+    let parent_opt = std.path.parent_view(path)
+    if parent_opt is .Some(parent_view) {
+        let parent = parent_view.to_owned()
+        if parent.len() > 0 && parent != "." {
+            try {
+                std.sys.Fs.make_dir_all(parent)?
+            } catch {
+                std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to create artifact lock parent directory ($kind)" },
+            }
+        }
+    }
+    let json = ArtifactLockFile.to_json(file)
+    try {
+        std.sys.write_text(path, json)?
+    } catch {
+        std.sys.IoError { path, kind } => fail Error.Io { path: path.clone(), message: "failed to write artifact lock file ($kind)" },
+    }
+}
+
+pub fn ArtifactLockFile.load(path: str) -> ArtifactLockFile needs { std.sys.Fs } fails { Error } {
+    load_artifact_lock_file(path)?
+}
+
+pub fn ArtifactLockFile.load_or_default(path: str) -> ArtifactLockFile needs { std.sys.Fs } fails { Error } {
+    load_artifact_lock_file_or_default(path)?
+}
+
+pub fn ArtifactLockFile.save(path: str, file: ArtifactLockFile) needs { std.sys.Fs } fails { Error } {
+    save_artifact_lock_file(path, file)?
+}
+
+priv fn artifact_sources_json(sources: Vec<str>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for source in sources {
+        w.str(source)
+    }
+    w.end_array()
+    w.finish()
+}
+
+priv fn artifact_source_hashes_json(source_hashes: Map<str, str>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    let paths = source_hashes.keys()
+    paths.sort()
+    for path in paths {
+        let digest = source_hashes.get_cloned_str(path) ?? ""
+        w.field_str(path.clone(), digest)
+    }
+    w.end_object()
+    w.finish()
+}
+
+pub struct RecordOptions {
+    pub note_id: str
+    pub artifact_name: Option<str> = .None
+    pub wiki_dir: str = "wiki"
+    pub ledger: str = ""
+    pub lock_file: str = ""
+    pub artifact_lock_file: str = ""
+    pub artifact_ledger: str = ""
+    pub root: str = "."
+    pub recorded_by: Option<str> = .None
+    pub git_commit: Option<str> = .None
+}
+
+pub struct RecordReport {
+    pub note_id: str,
+    pub records: Vec<ArtifactRecord>,
+    pub artifact_lock_file: str,
+    pub artifact_ledger: str,
+    pub recorded_at: str,
+    pub recorded_by: str,
+}
+
+priv fn artifact_resolve(root: str, path: str) -> str {
+    if std.path.is_abs(path) {
+        return path.clone()
+    }
+    if root.len() == 0 || root == "." {
+        return path.clone()
+    }
+    std.path.join(root, path)
+}
+
+priv fn artifact_resolve_lock(root: str, lock_file: str) -> str {
+    if lock_file.len() == 0 {
+        return artifact_resolve(root, default_lock_path())
+    }
+    artifact_resolve(root, lock_file)
+}
+
+priv fn artifact_timestamp_seconds(ts: std.time.Timestamp) -> str {
+    let raw = std.time.format_rfc3339(ts)
+    let n = raw.len()
+    let dot: Option<u64> = .None
+    for i in 0..n {
+        if raw.byte(i) == 46 {
+            dot = .Some(i)
+            break
+        }
+    }
+    if dot is .Some(pos) {
+        let out = raw[0..pos].clone()
+        out.push("Z")
+        return out
+    }
+    raw
+}
+
+priv fn artifact_env_user() -> Option<str> needs { std.sys.Env } {
+    let user = std.sys.Env.var("USER")
+    if user is .Some(found) {
+        return .Some(found.clone())
+    }
+    let username = std.sys.Env.var("USERNAME")
+    if username is .Some(found) {
+        return .Some(found.clone())
+    }
+    .None
+}
+
+priv fn artifact_recorded_by(option: Option<str>) -> str needs { std.sys.Env } {
+    if option is .Some(found) {
+        if found.len() > 0 {
+            return found.clone()
+        }
+    }
+    let env_user = artifact_env_user()
+    if env_user is .Some(found) {
+        return found.clone()
+    }
+    "decided artifact record"
+}
+
+priv fn artifact_git_commit(option: Option<str>) -> str needs { std.sys.Env } {
+    if option is .Some(found) {
+        if found.len() > 0 {
+            return found.clone()
+        }
+    }
+    let env_commit = std.sys.Env.var("GIT_COMMIT")
+    if env_commit is .Some(found) {
+        if found.len() > 0 {
+            return found.clone()
+        }
+    }
+    "unknown"
+}
+
+pub fn record_artifacts(options: RecordOptions) -> RecordReport needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Error } {
+    let root = options.root.clone()
+    let wiki_dir = artifact_resolve(root.clone(), options.wiki_dir.clone())
+    let acceptance_lock_path = artifact_resolve_lock(root.clone(), options.lock_file.clone())
+    let artifact_lock_file = if options.artifact_lock_file.len() > 0 {
+        artifact_resolve(root.clone(), options.artifact_lock_file.clone())
+    } else {
+        artifact_lock_path(acceptance_lock_path)
+    }
+    let ledger_path = if options.ledger.len() == 0 {
+        artifact_resolve(root.clone(), DEFAULT_LEDGER_FILE)
+    } else {
+        artifact_resolve(root.clone(), options.ledger.clone())
+    }
+    let artifact_ledger = if options.artifact_ledger.len() > 0 {
+        artifact_resolve(root.clone(), options.artifact_ledger.clone())
+    } else {
+        artifact_ledger_path(ledger_path)
+    }
+    let wiki = load_wiki(wiki_dir)?
+    let note = match wiki.get(options.note_id.clone()) {
+        .Some(found) => found,
+        .None => fail Error.NotFound { id: options.note_id.clone() },
+    }
+    let selected: Vec<ArtifactBlock> = []
+    match options.artifact_name.clone() {
+        .Some(name) => match Note.artifact_block(note.clone(), name.clone()) {
+            .Some(block) => selected.push(block),
+            .None => fail Error.Invalid {
+                message: "note `${options.note_id}` has no artifact block named `$name`",
+            },
+        },
+        .None => {
+            if note.artifacts.len() == 0 {
+                fail Error.Invalid {
+                    message: "note `${options.note_id}` has no artifact blocks",
+                }
+            }
+            for block in note.artifacts.clone() {
+                selected.push(block.clone())
+            }
+        },
+    }
+    let recorded_at = artifact_timestamp_seconds(std.sys.Clock.wall())
+    let run_id = "${recorded_at}-${std.sys.Clock.now()}"
+    let recorded_by = artifact_recorded_by(options.recorded_by.clone())
+    let git_commit = artifact_git_commit(options.git_commit.clone())
+    let artifact_lock = load_artifact_lock_file_or_default(artifact_lock_file.clone())?
+    let records: Vec<ArtifactRecord> = []
+    let rows: Vec<ArtifactLedgerRow> = []
+    let note_source = note.source.clone()
+    for block in selected {
+        let record = record_artifact(
+            options.note_id.clone(),
+            block,
+            note_source.clone(),
+            root.clone(),
+            recorded_at.clone(),
+            recorded_by.clone(),
+            git_commit.clone(),
+        )?
+        ArtifactLockFile.insert_record(mut artifact_lock, record.clone())
+        rows.push(ArtifactLedgerRow {
+            run_timestamp: recorded_at.clone(),
+            run_id: run_id.clone(),
+            note_id: record.note_id.clone(),
+            artifact_name: record.artifact_name.clone(),
+            command: record.command.clone(),
+            sources_json: artifact_sources_json(record.sources.clone()),
+            note_hash: record.note_hash.clone(),
+            source_hashes_json: artifact_source_hashes_json(record.source_hashes.clone()),
+            input_hash: record.input_hash.clone(),
+            recorded_by: record.recorded_by.clone(),
+            git_commit: record.git_commit.clone(),
+        })
+        records.push(record)
+    }
+    save_artifact_lock_file(artifact_lock_file.clone(), artifact_lock)?
+    append_artifact_ledger(artifact_ledger.clone(), rows)?
+    RecordReport {
+        note_id: options.note_id.clone(),
+        records,
+        artifact_lock_file,
+        artifact_ledger,
+        recorded_at,
+        recorded_by,
+    }
+}
+
+pub fn RecordReport.render_human(report: RecordReport) -> str {
+    let out = ""
+    for record in report.records {
+        out.push("recorded ")
+        out.push(record.note_id.clone())
+        out.push(":")
+        out.push(record.artifact_name.clone())
+        out.push(" ")
+        out.push(record.input_hash.clone())
+        out.push("\n")
+    }
+    out.push("artifact_lock_file: ")
+    out.push(report.artifact_lock_file.clone())
+    out.push("\nartifact_ledger: ")
+    out.push(report.artifact_ledger.clone())
+    out.push("\nrecorded_at: ")
+    out.push(report.recorded_at.clone())
+    out.push("\nrecorded_by: ")
+    out.push(report.recorded_by.clone())
+    out.push("\n")
+    out
+}
+
+priv fn artifact_write_record_json(mut w: std.json.Writer, record: ArtifactRecord) {
+    w.begin_object()
+    w.field_str("artifact_name", record.artifact_name.clone())
+    w.field_str("command", record.command.clone())
+    w.key("sources")
+    w.begin_array()
+    for source in record.sources {
+        w.str(source)
+    }
+    w.end_array()
+    w.field_str("note_hash", record.note_hash.clone())
+    w.key("source_hashes")
+    w.begin_object()
+    let paths = record.source_hashes.keys()
+    paths.sort()
+    for path in paths {
+        let digest = record.source_hashes.get_cloned_str(path) ?? ""
+        w.field_str(path.clone(), digest)
+    }
+    w.end_object()
+    w.field_str("input_hash", record.input_hash.clone())
+    w.field_str("recorded_at", record.recorded_at.clone())
+    w.field_str("recorded_by", record.recorded_by.clone())
+    w.field_str("git_commit", record.git_commit.clone())
+    w.end_object()
+}
+
+pub fn RecordReport.render_json(report: RecordReport) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("command", "artifact record")
+    w.field_str("note_id", report.note_id.clone())
+    w.key("records")
+    w.begin_array()
+    for record in report.records {
+        artifact_write_record_json(mut w, record)
+    }
+    w.end_array()
+    w.field_str("artifact_lock_file", report.artifact_lock_file.clone())
+    w.field_str("artifact_ledger", report.artifact_ledger.clone())
+    w.field_str("recorded_at", report.recorded_at.clone())
+    w.field_str("recorded_by", report.recorded_by.clone())
+    w.end_object()
+    let raw = w.finish()
+    let pretty = std.json.format_pretty(raw) ?? raw
+    pretty.push("\n")
+    pretty
+}

@@ -15,6 +15,7 @@ pub use decided_macros::{decided, derive, open};
 pub use value::{Decided, Open};
 
 // Core module entry points.
+pub mod artifact;
 pub mod beads;
 pub mod db;
 pub mod graph;

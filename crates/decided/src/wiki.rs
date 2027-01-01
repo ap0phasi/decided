@@ -43,6 +43,8 @@ pub struct Note {
     pub sql_blocks: Vec<SqlBlock>,
     /// Named `proof check=` fenced blocks in source order.
     pub proof_blocks: Vec<ProofBlock>,
+    /// Named `artifact name=` fenced blocks in source order.
+    pub artifacts: Vec<ArtifactBlock>,
 }
 
 impl Note {
@@ -84,6 +86,29 @@ impl Note {
     pub fn proof_block(&self, name: &str) -> Option<&ProofBlock> {
         self.proof_blocks.iter().find(|block| block.name == name)
     }
+
+    /// Iterate over named `artifact name=` blocks.
+    pub fn artifact_blocks(&self) -> impl Iterator<Item = &ArtifactBlock> {
+        self.artifacts.iter()
+    }
+
+    /// Find a named `artifact name=` block.
+    pub fn artifact_block(&self, name: &str) -> Option<&ArtifactBlock> {
+        self.artifacts.iter().find(|block| block.name == name)
+    }
+}
+
+/// A named fenced artifact block declaring a provenance artifact.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactBlock {
+    /// Artifact name from `artifact name=<name>`.
+    pub name: String,
+    /// Descriptive command text; never executed.
+    pub command: String,
+    /// Relative source paths covered by the artifact, in declaration order.
+    pub sources: Vec<String>,
+    /// 1-based line number of the opening fence.
+    pub line: usize,
 }
 
 /// A named fenced proof block declaring an external proof obligation.
@@ -475,6 +500,28 @@ fn parse_note_inner(id: &str, path: Option<&Path>, source: &str) -> Result<Note,
                         }
                         note.proof_blocks.push(block);
                     }
+                    Some(FenceHeader::Artifact { name }) => {
+                        let block = parse_artifact_block(
+                            id,
+                            source_path.as_deref(),
+                            finished.line,
+                            name,
+                            &finished.lines,
+                        )?;
+                        if note
+                            .artifacts
+                            .iter()
+                            .any(|existing| existing.name == block.name)
+                        {
+                            return Err(parse_error(
+                                id,
+                                source_path.as_deref(),
+                                finished.line,
+                                format!("duplicate artifact block name `{}`", block.name),
+                            ));
+                        }
+                        note.artifacts.push(block);
+                    }
                     None => {}
                 }
                 continue;
@@ -503,6 +550,7 @@ fn parse_note_inner(id: &str, path: Option<&Path>, source: &str) -> Result<Note,
         let kind = match open.header {
             Some(FenceHeader::Sql(_)) => "SQL ",
             Some(FenceHeader::Proof { .. }) => "proof ",
+            Some(FenceHeader::Artifact { .. }) => "artifact ",
             None => "",
         };
         return Err(parse_error(
@@ -527,6 +575,7 @@ struct OpenFence {
 enum FenceHeader {
     Sql(SqlHeader),
     Proof { name: String },
+    Artifact { name: String },
 }
 
 struct SqlHeader {
@@ -584,7 +633,7 @@ fn parse_fence_info(
     info: &str,
 ) -> Result<Option<FenceHeader>, WikiError> {
     let trimmed = info.trim();
-    if trimmed.is_empty() || trimmed == "sql" || trimmed == "proof" {
+    if trimmed.is_empty() || trimmed == "sql" || trimmed == "proof" || trimmed == "artifact" {
         if trimmed == "sql" {
             return Err(parse_error(
                 note_id,
@@ -601,13 +650,59 @@ fn parse_fence_info(
                 "proof fenced blocks must be named as `proof check=<name>`",
             ));
         }
+        if trimmed == "artifact" {
+            return Err(parse_error(
+                note_id,
+                path,
+                line,
+                "artifact fenced blocks must be named as `artifact name=<name>`",
+            ));
+        }
         return Ok(None);
     }
 
     let mut parts = trimmed.split_whitespace();
     let first = parts.next().unwrap_or_default();
-    if first != "sql" && first != "proof" {
+    if first != "sql" && first != "proof" && first != "artifact" {
         return Ok(None);
+    }
+
+    if first == "artifact" {
+        let declaration = parts.next().ok_or_else(|| {
+            parse_error(
+                note_id,
+                path,
+                line,
+                "artifact fenced blocks must be named as `artifact name=<name>`",
+            )
+        })?;
+        if parts.next().is_some() {
+            return Err(parse_error(
+                note_id,
+                path,
+                line,
+                format!("unexpected extra attributes in artifact fenced block header `{trimmed}`"),
+            ));
+        }
+        let raw_name = declaration.strip_prefix("name=").ok_or_else(|| {
+            parse_error(
+                note_id,
+                path,
+                line,
+                format!("artifact fenced block must declare `name=<name>`, found `{declaration}`"),
+            )
+        })?;
+        validate_artifact_name(raw_name).map_err(|reason| {
+            parse_error(
+                note_id,
+                path,
+                line,
+                format!("invalid artifact name `{raw_name}`: {reason}"),
+            )
+        })?;
+        return Ok(Some(FenceHeader::Artifact {
+            name: raw_name.to_string(),
+        }));
     }
 
     if first == "proof" {
@@ -723,6 +818,118 @@ fn validate_proof_check_name(name: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn validate_artifact_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("artifact name cannot be empty".to_string());
+    }
+    if let Some(bad) = name
+        .chars()
+        .find(|ch| !(ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-'))
+    {
+        return Err(format!(
+            "character `{bad}` is not allowed; use ASCII letters, digits, underscores, or hyphens"
+        ));
+    }
+    Ok(())
+}
+
+fn parse_artifact_block(
+    note_id: &str,
+    path: Option<&Path>,
+    opening_line: usize,
+    name: String,
+    lines: &[(usize, String)],
+) -> Result<ArtifactBlock, WikiError> {
+    let mut command: Option<String> = None;
+    let mut sources: Option<Vec<String>> = None;
+
+    for (line_no, raw) in lines {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((raw_key, raw_value)) = trimmed.split_once('=') else {
+            return Err(parse_error(
+                note_id,
+                path,
+                *line_no,
+                format!(
+                    "malformed artifact block line in `{name}`: expected `key = value`, found `{trimmed}`"
+                ),
+            ));
+        };
+        let key = raw_key.trim();
+        let value = raw_value.trim();
+        if key.is_empty() {
+            return Err(parse_error(
+                note_id,
+                path,
+                *line_no,
+                format!("malformed artifact block line in `{name}`: missing key before `=`"),
+            ));
+        }
+        if value.is_empty() {
+            return Err(parse_error(
+                note_id,
+                path,
+                *line_no,
+                format!("artifact block `{name}` key `{key}` must have a non-empty value"),
+            ));
+        }
+        match key {
+            "command" => {
+                if command.replace(value.to_string()).is_some() {
+                    return Err(parse_error(
+                        note_id,
+                        path,
+                        *line_no,
+                        format!("duplicate key `command` in artifact block `{name}`"),
+                    ));
+                }
+            }
+            "sources" => {
+                if sources.is_some() {
+                    return Err(parse_error(
+                        note_id,
+                        path,
+                        *line_no,
+                        format!("duplicate key `sources` in artifact block `{name}`"),
+                    ));
+                }
+                sources = Some(parse_artifact_sources(
+                    note_id, path, *line_no, &name, value,
+                )?);
+            }
+            other => {
+                return Err(parse_error(
+                    note_id,
+                    path,
+                    *line_no,
+                    format!(
+                        "unknown key `{other}` in artifact block `{name}`; expected command or sources"
+                    ),
+                ));
+            }
+        }
+    }
+
+    let Some(command) = command else {
+        return Err(parse_error(
+            note_id,
+            path,
+            opening_line,
+            format!("artifact block `{name}` is missing required key `command`"),
+        ));
+    };
+
+    Ok(ArtifactBlock {
+        name,
+        command,
+        sources: sources.unwrap_or_default(),
+        line: opening_line,
+    })
 }
 
 fn parse_proof_block(
@@ -857,6 +1064,27 @@ fn parse_proof_sources(
     block_name: &str,
     raw: &str,
 ) -> Result<Vec<String>, WikiError> {
+    parse_block_sources(note_id, path, line_no, "proof", block_name, raw)
+}
+
+fn parse_artifact_sources(
+    note_id: &str,
+    path: Option<&Path>,
+    line_no: usize,
+    block_name: &str,
+    raw: &str,
+) -> Result<Vec<String>, WikiError> {
+    parse_block_sources(note_id, path, line_no, "artifact", block_name, raw)
+}
+
+fn parse_block_sources(
+    note_id: &str,
+    path: Option<&Path>,
+    line_no: usize,
+    block_kind: &str,
+    block_name: &str,
+    raw: &str,
+) -> Result<Vec<String>, WikiError> {
     let mut sources = Vec::new();
     for segment in raw.split(',') {
         let source = segment.trim();
@@ -865,7 +1093,7 @@ fn parse_proof_sources(
                 note_id,
                 path,
                 line_no,
-                format!("proof block `{block_name}` has an empty source path"),
+                format!("{block_kind} block `{block_name}` has an empty source path"),
             ));
         }
         let source_path = Path::new(source);
@@ -875,7 +1103,7 @@ fn parse_proof_sources(
                 path,
                 line_no,
                 format!(
-                    "proof block `{block_name}` source path `{source}` must be relative to the wiki root"
+                    "{block_kind} block `{block_name}` source path `{source}` must be relative to the wiki root"
                 ),
             ));
         }
@@ -887,7 +1115,7 @@ fn parse_proof_sources(
                         path,
                         line_no,
                         format!(
-                            "proof block `{block_name}` source path `{source}` must not contain `..`"
+                            "{block_kind} block `{block_name}` source path `{source}` must not contain `..`"
                         ),
                     ));
                 }
@@ -897,7 +1125,7 @@ fn parse_proof_sources(
                         path,
                         line_no,
                         format!(
-                            "proof block `{block_name}` source path `{source}` must be relative to the wiki root"
+                            "{block_kind} block `{block_name}` source path `{source}` must be relative to the wiki root"
                         ),
                     ));
                 }
@@ -1634,5 +1862,110 @@ mod tests {
             );
             assert!(error.line().is_some(), "error should carry a line: {error}");
         }
+    }
+
+    #[test]
+    fn parses_artifact_blocks_and_optional_sources() {
+        let note = parse_note(
+            "evidence",
+            "Evidence note.\n\n```artifact name=report\ncommand = cargo run -q -p gen -- report\nsources = docs/report.md, data/out.csv\n```\n\n```artifact name=plain\ncommand = make plain\n```\n\n```sql check=shape\nSELECT 1\n```\n",
+        )
+        .expect("note with artifact blocks should parse");
+        assert_eq!(note.artifacts.len(), 2);
+        let report = note.artifact_block("report").expect("report artifact");
+        assert_eq!(report.command, "cargo run -q -p gen -- report");
+        assert_eq!(
+            report.sources,
+            vec!["docs/report.md".to_string(), "data/out.csv".to_string()]
+        );
+        assert_eq!(report.line, 3);
+        let plain = note.artifact_block("plain").expect("plain artifact");
+        assert!(plain.sources.is_empty());
+        assert_eq!(plain.line, 8);
+        assert_eq!(note.artifact_blocks().count(), 2);
+        assert!(note.artifact_block("missing").is_none());
+        assert_eq!(note.sql_blocks.len(), 1);
+    }
+
+    #[test]
+    fn rejects_malformed_and_invalid_artifact_blocks() {
+        let cases = [
+            (
+                "```artifact name=a\nsources = src/lib.rs\n```\n",
+                "missing required key `command`",
+            ),
+            (
+                "```artifact name=a\ncommand = x\nunknown = y\n```\n",
+                "unknown key `unknown`",
+            ),
+            (
+                "```artifact name=a\ncommand = x\ncommand = y\n```\n",
+                "duplicate key `command`",
+            ),
+            (
+                "```artifact name=a\ncommand = x\nsources = a\nsources = b\n```\n",
+                "duplicate key `sources`",
+            ),
+            ("```artifact name=a\ncommand =\n```\n", "non-empty value"),
+            (
+                "```artifact name=a\nnot a key value line\ncommand = x\n```\n",
+                "malformed artifact block line",
+            ),
+            (
+                "```artifact name=a\ncommand = x\nsources = src/lib.rs, , src/other.rs\n```\n",
+                "empty source path",
+            ),
+            (
+                "```artifact name=a\ncommand = x\nsources = /etc/passwd\n```\n",
+                "must be relative",
+            ),
+            (
+                "```artifact name=a\ncommand = x\nsources = ../outside.cs\n```\n",
+                "must not contain `..`",
+            ),
+            (
+                "```artifact name=a\ncommand = x\n```\n\n```artifact name=a\ncommand = y\n```\n",
+                "duplicate artifact block name",
+            ),
+            (
+                "```artifact\ncommand = x\n```\n",
+                "artifact fenced blocks must be named as `artifact name=<name>`",
+            ),
+            (
+                "```artifact check=a\ncommand = x\n```\n",
+                "must declare `name=<name>`",
+            ),
+            (
+                "```artifact name=a extra\ncommand = x\n```\n",
+                "unexpected extra attributes",
+            ),
+            (
+                "```artifact name=bad/name\ncommand = x\n```\n",
+                "invalid artifact name",
+            ),
+            (
+                "```artifact name=\ncommand = x\n```\n",
+                "invalid artifact name",
+            ),
+        ];
+        for (source, expected) in cases {
+            let error = parse_note("a", source).expect_err("invalid artifact block should fail");
+            assert!(
+                error.to_string().contains(expected),
+                "expected `{expected}` in error: {error}"
+            );
+            assert!(error.line().is_some(), "error should carry a line: {error}");
+        }
+    }
+
+    #[test]
+    fn reports_unterminated_artifact_fence() {
+        let error = parse_note("a", "```artifact name=a\ncommand = x\n").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("unterminated artifact fenced block"),
+            "{error}"
+        );
     }
 }

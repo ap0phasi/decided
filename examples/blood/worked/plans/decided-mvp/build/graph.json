@@ -20,6 +20,22 @@
       }
     },
     {
+      "id": "evidence_pilot_chart",
+      "value_kind": null,
+      "code_site": null,
+      "artifacts": [
+        {
+          "name": "pilot-chart",
+          "command": "python analysis/pilot_chart.py --out evidence/pilot_chart.png",
+          "sources": [
+            "analysis/pilot_chart.py",
+            "evidence/imu.csv"
+          ],
+          "line": 6
+        }
+      ]
+    },
+    {
       "id": "imu_cutoff",
       "value_kind": "decided",
       "code_site": {
@@ -82,6 +98,14 @@
       "origin": "code",
       "file": "main.blood",
       "line": 42
+    },
+    {
+      "from": "contact_time",
+      "to": "evidence_pilot_chart",
+      "kind": "justification",
+      "origin": "wiki",
+      "file": null,
+      "line": 5
     },
     {
       "from": "contact_time",

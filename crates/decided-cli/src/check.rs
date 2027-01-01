@@ -10,6 +10,7 @@ use std::fmt;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use decided::artifact::{artifact_lock_path, ArtifactError, ArtifactLockFile, ArtifactResult};
 use decided::db::{
     CheckFailure, CheckOutcome, DbError, DuckDbExecutor, QueryParams, ReadyOutcome, SandboxConfig,
     SqlValue,
@@ -47,6 +48,9 @@ pub struct CheckOptions {
     /// Path to the JSON proof lock file (defaults beside `lock_file`; only
     /// `wiki prove` writes it, `wiki check` only reads it).
     pub proof_lock_file: PathBuf,
+    /// Path to the JSON artifact lock file (defaults beside `lock_file`; only
+    /// `wiki artifact record` writes it, `wiki check` only reads it).
+    pub artifact_lock_file: PathBuf,
     /// Repository/root directory used to resolve source paths.
     pub root: PathBuf,
     /// Build mode (`draft` by default, or `release`).
@@ -83,12 +87,14 @@ impl Default for CheckOptions {
         let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let lock_file = default_lock_path();
         let proof_lock_file = proof_lock_path(&lock_file);
+        let artifact_lock_file = artifact_lock_path(&lock_file);
         Self {
             wiki_dir: PathBuf::from("wiki"),
             sources: PathBuf::from("sources.sql"),
             ledger: decided::ledger::default_ledger_path(),
             lock_file,
             proof_lock_file,
+            artifact_lock_file,
             root,
             mode: BuildMode::Draft,
             json: false,
@@ -123,6 +129,12 @@ pub fn derive_proof_lock_file(acceptance_lock_file: &Path) -> PathBuf {
     proof_lock_path(acceptance_lock_file)
 }
 
+/// Derive the default artifact lock file path beside an acceptance lock file.
+#[must_use]
+pub fn derive_artifact_lock_file(acceptance_lock_file: &Path) -> PathBuf {
+    artifact_lock_path(acceptance_lock_file)
+}
+
 /// Result of one named SQL query block.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueryReport {
@@ -147,6 +159,17 @@ pub struct ProofReport {
     pub detail: Option<String>,
 }
 
+/// Artifact freshness result for one `artifact name=` block on a note.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactReport {
+    /// Artifact name from the note fence header.
+    pub name: String,
+    /// Freshness result computed from stored artifact locks without execution.
+    pub result: ArtifactResult,
+    /// Optional freshness or source-error diagnostic detail.
+    pub detail: Option<String>,
+}
+
 /// Computed status, query results, and proof freshness for one note.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteCheckReport {
@@ -159,6 +182,9 @@ pub struct NoteCheckReport {
     /// Proof freshness results in source order.
     #[serde(default)]
     pub proofs: Vec<ProofReport>,
+    /// Artifact freshness results in source order.
+    #[serde(default)]
+    pub artifacts: Vec<ArtifactReport>,
 }
 
 /// Stable machine-readable report returned by `wiki check`.
@@ -207,6 +233,18 @@ pub struct CheckReport {
     /// Number of proof blocks whose freshness result is `MISSING`.
     #[serde(default)]
     pub missing: usize,
+    /// Number of artifact blocks reported in total.
+    #[serde(default)]
+    pub artifacts: usize,
+    /// Number of artifact blocks whose freshness result is `CURRENT`.
+    #[serde(default)]
+    pub artifacts_current: usize,
+    /// Number of artifact blocks whose freshness result is `STALE`.
+    #[serde(default)]
+    pub artifacts_stale: usize,
+    /// Number of artifact blocks whose freshness result is `UNRECORDED`.
+    #[serde(default)]
+    pub artifacts_unrecorded: usize,
 }
 
 impl CheckReport {
@@ -291,11 +329,29 @@ impl CheckReport {
                     }
                 }
             }
+            for artifact in &note.artifacts {
+                match &artifact.detail {
+                    Some(detail) if !detail.is_empty() => {
+                        let _ = writeln!(
+                            &mut output,
+                            "  artifact {}: {} ({detail})",
+                            artifact.name, artifact.result
+                        );
+                    }
+                    _ => {
+                        let _ = writeln!(
+                            &mut output,
+                            "  artifact {}: {}",
+                            artifact.name, artifact.result
+                        );
+                    }
+                }
+            }
         }
         let total_queries: usize = self.notes.iter().map(|note| note.queries.len()).sum();
         let _ = writeln!(
             &mut output,
-            "summary: notes={} queries={} check_failures={} release_rejected={} proved={} failed={} stale={} missing={}",
+            "summary: notes={} queries={} check_failures={} release_rejected={} proved={} failed={} stale={} missing={} artifacts={} artifacts_current={} artifacts_stale={} artifacts_unrecorded={}",
             self.notes.len(),
             total_queries,
             self.check_failures,
@@ -303,7 +359,11 @@ impl CheckReport {
             self.proved,
             self.failed,
             self.stale,
-            self.missing
+            self.missing,
+            self.artifacts,
+            self.artifacts_current,
+            self.artifacts_stale,
+            self.artifacts_unrecorded
         );
         if !self.release_rejected.is_empty() {
             let _ = writeln!(
@@ -331,6 +391,8 @@ pub enum CheckError {
     Lock(LockFileError),
     /// Proof lock file or proof freshness error.
     Proof(ProofError),
+    /// Artifact lock file or artifact freshness error.
+    Artifact(ArtifactError),
     /// Status computation error.
     Status(StatusError),
     /// Requested note ID is not in the wiki.
@@ -365,6 +427,7 @@ impl fmt::Display for CheckError {
             Self::Ledger(error) => write!(f, "{error}"),
             Self::Lock(error) => write!(f, "{error}"),
             Self::Proof(error) => write!(f, "{error}"),
+            Self::Artifact(error) => write!(f, "{error}"),
             Self::Status(error) => write!(f, "{error}"),
             Self::UnknownNote(id) => write!(f, "unknown wiki note `{id}`"),
             Self::Json(error) => write!(f, "JSON error: {error}"),
@@ -419,6 +482,12 @@ impl From<LockFileError> for CheckError {
 impl From<ProofError> for CheckError {
     fn from(value: ProofError) -> Self {
         Self::Proof(value)
+    }
+}
+
+impl From<ArtifactError> for CheckError {
+    fn from(value: ArtifactError) -> Self {
+        Self::Artifact(value)
     }
 }
 
@@ -557,6 +626,7 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
     let current_locks = compute_current_locks(&wiki, &graph, &merged_values);
     let lock_file = LockFile::load_or_default(&options.lock_file)?;
     let proof_lock_file = ProofLockFile::load_or_default(&options.proof_lock_file)?;
+    let artifact_lock_file = ArtifactLockFile::load_or_default(&options.artifact_lock_file)?;
     let proof_root = proof_root_for_check(&options.wiki_dir, &options.root);
 
     let run_timestamp = options
@@ -606,6 +676,7 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
     let open_decisions: Vec<String> = provisional_ids.iter().cloned().collect();
     let mut queries_by_note: BTreeMap<String, Vec<QueryReport>> = BTreeMap::new();
     let mut proofs_by_note: BTreeMap<String, Vec<ProofReport>> = BTreeMap::new();
+    let mut artifacts_by_note: BTreeMap<String, Vec<ArtifactReport>> = BTreeMap::new();
     let mut check_failed: BTreeSet<String> = BTreeSet::new();
     let mut proof_failed: BTreeSet<String> = BTreeSet::new();
     let mut check_failures = 0usize;
@@ -613,6 +684,10 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
     let mut failed = 0usize;
     let mut stale = 0usize;
     let mut missing = 0usize;
+    let mut artifacts = 0usize;
+    let mut artifacts_current = 0usize;
+    let mut artifacts_stale = 0usize;
+    let mut artifacts_unrecorded = 0usize;
 
     for (note_id, note) in &wiki.notes {
         let mut queries = Vec::new();
@@ -680,6 +755,24 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
             });
         }
         proofs_by_note.insert(note_id.clone(), proofs);
+
+        let mut artifact_reports = Vec::new();
+        for block in &note.artifacts {
+            let (result, detail) =
+                artifact_lock_file.freshness_with_detail(note_id, block, &note.source, &proof_root);
+            artifacts += 1;
+            match result {
+                ArtifactResult::Current => artifacts_current += 1,
+                ArtifactResult::Stale => artifacts_stale += 1,
+                ArtifactResult::Unrecorded => artifacts_unrecorded += 1,
+            }
+            artifact_reports.push(ArtifactReport {
+                name: block.name.clone(),
+                result,
+                detail,
+            });
+        }
+        artifacts_by_note.insert(note_id.clone(), artifact_reports);
     }
 
     let mut status_graph = StatusGraph::new();
@@ -714,6 +807,7 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
     for note_id in wiki.notes.keys() {
         let queries = queries_by_note.remove(note_id).unwrap_or_default();
         let proofs = proofs_by_note.remove(note_id).unwrap_or_default();
+        let artifacts = artifacts_by_note.remove(note_id).unwrap_or_default();
         let status = statuses.get(note_id).copied().unwrap_or(Status::Unaccepted);
         for query in &queries {
             ledger_rows.push(LedgerRow {
@@ -734,6 +828,7 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
             status,
             queries,
             proofs,
+            artifacts,
         });
     }
 
@@ -759,6 +854,10 @@ pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> 
         failed,
         stale,
         missing,
+        artifacts,
+        artifacts_current,
+        artifacts_stale,
+        artifacts_unrecorded,
     })
 }
 

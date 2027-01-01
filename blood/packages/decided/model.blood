@@ -171,6 +171,14 @@ pub struct ProofBlock {
     pub line: u64,
 }
 
+@derive(Show, Eq)
+pub struct ArtifactBlock {
+    pub name: str,
+    pub command: str,
+    pub sources: Vec<str>,
+    pub line: u64,
+}
+
 pub struct Note {
     pub id: str,
     pub source: str,
@@ -179,6 +187,7 @@ pub struct Note {
     pub substitutions: Vec<Substitution>,
     pub sql_blocks: Vec<SqlBlock>,
     pub proof_blocks: Vec<ProofBlock>,
+    pub artifacts: Vec<ArtifactBlock>,
 }
 
 pub fn Note.check_blocks(note: Note) -> Vec<SqlBlock> {
@@ -203,6 +212,15 @@ pub fn Note.ready_blocks(note: Note) -> Vec<SqlBlock> {
 
 pub fn Note.proof_block(note: Note, name: str) -> Option<ProofBlock> {
     for block in note.proof_blocks {
+        if block.name == name {
+            return .Some(block.clone())
+        }
+    }
+    .None
+}
+
+pub fn Note.artifact_block(note: Note, name: str) -> Option<ArtifactBlock> {
+    for block in note.artifacts {
         if block.name == name {
             return .Some(block.clone())
         }

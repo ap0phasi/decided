@@ -69,3 +69,58 @@ test "read_ledger reports malformed lines" {
         assert blank.len() == 0
     }
 }
+
+priv fn artifact_ledger_sample(name: str) -> ArtifactLedgerRow {
+    ArtifactLedgerRow {
+        run_timestamp: "2027-01-01T00:00:00Z",
+        run_id: "2027-01-01T00:00:00Z-1",
+        note_id: "evidence",
+        artifact_name: name.clone(),
+        command: "python chart.py",
+        sources_json: "[\"analysis/chart.py\"]",
+        note_hash: "sha256:note",
+        source_hashes_json: "{\"analysis/chart.py\":\"sha256:file\"}",
+        input_hash: "sha256:input",
+        recorded_by: "tester",
+        git_commit: "abc123",
+    }
+}
+
+test "appends and reads artifact ledger rows" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-artifact-ledger")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let path = std.path.join(root, "plans/nested/artifact-ledger.jsonl")
+
+        let missing = decided.read_artifact_ledger(path.clone())?
+        assert missing.len() == 0
+
+        let first: Vec<ArtifactLedgerRow> = []
+        first.push(artifact_ledger_sample("chart"))
+        decided.append_artifact_ledger(path.clone(), first)?
+
+        let second: Vec<ArtifactLedgerRow> = []
+        second.push(artifact_ledger_sample("table"))
+        decided.append_artifact_ledger(path.clone(), second)?
+
+        let text = std.sys.Fs.read_text(path.clone())?
+        assert text.ends_with("\n")
+        assert text.contains("\"sources_json\":\"[\\\"analysis/chart.py\\\"]\"")
+        let lines = text.lines()
+        assert lines.len() == 2
+
+        let rows = decided.read_artifact_ledger(path)?
+        assert rows.len() == 2
+        assert rows[0].note_id == "evidence"
+        assert rows[0].artifact_name == "chart"
+        assert rows[0].command == "python chart.py"
+        assert rows[0].sources_json == "[\"analysis/chart.py\"]"
+        assert rows[0].note_hash == "sha256:note"
+        assert rows[0].source_hashes_json == "{\"analysis/chart.py\":\"sha256:file\"}"
+        assert rows[0].input_hash == "sha256:input"
+        assert rows[0].recorded_by == "tester"
+        assert rows[0].git_commit == "abc123"
+        assert rows[1].artifact_name == "table"
+    }
+}

@@ -1,6 +1,6 @@
 # Decided values with checkable wiki notes
 
-*Draft, 28 December 2026. Nothing here has been built or run.*
+*Draft, 28 December 2026. Rust and Blood implementations live in this monorepo (`crates/` and `blood/`).*
 
 ## The idea
 
@@ -23,8 +23,10 @@ Binding-specific differences are documented in [`docs/blood.md`](docs/blood.md):
 Blood call sites are pure functions (`decided.decided`, `decided.open`,
 `decided.derive`) checked by `decided check` rather than inline macros, SQL uses
 the SQLite dialect, the ledger is JSONL, and self-contained TUI/UI packages are
-included. The rules and status definitions in this document remain the shared
-contract.
+included. Artifact provenance (`artifact name=` blocks, `artifact-locks.json`,
+and an append-only artifact ledger) is shared, with implementation-specific
+ledger storage. The rules and status definitions in this document remain the
+shared contract.
 
 ## Goal
 
@@ -93,6 +95,7 @@ A fresh sample is worth more to the controller than a complete history.
 6. If changing something should reopen another decision, it is a decided value, not just prose.
 7. A decision note has exactly one `decided!` site.
 8. Acceptance locks a hash of the note, its value and the hashes of what it rests on.
+9. Artifacts are provenance, not claims. An artifact block records how evidence was produced and never gates a decision, changes status, or affects exit codes.
 
 ## Status
 
@@ -104,6 +107,66 @@ A fresh sample is worth more to the controller than a complete history.
 | UNACCEPTED | Note, value or dependency changed since acceptance |
 
 `wiki check` prepares and runs every query, verifies links and the lock, and appends results with commit and data snapshot to a ledger table. The compiler only checks that the note exists.
+
+## Artifacts
+
+Artifacts record provenance for human-facing evidence such as charts, reports,
+and generated images. They are not verifiable claims.
+
+An evidence or fact note carries one or more `artifact name=<name>` blocks and
+prose explaining how the evidence informed a decision. Decision notes rest on
+that evidence note with `![[evidence_note]]`. An evidence note may have no
+`decided` call site.
+
+````markdown
+```artifact name=pilot-chart
+command = python analysis/pilot_chart.py --out evidence/pilot_chart.png
+sources = analysis/pilot_chart.py, evidence/imu.csv
+```
+````
+
+`command` is required and descriptive only; it is never executed. `sources` is
+optional and lists comma-separated relative paths (files or directories).
+Directories recursively hash all regular files beneath them in sorted order,
+skipping hidden directories, `target`, `worktrees`, `plans`, `vendor`,
+`node_modules`, `dist`, `out`, and symlinks. The note's full content hash is
+part of the provenance. Artifact blocks record no output fields, output bytes,
+or output hashes, and nothing verifies the generated output.
+
+The latest provenance records live in `artifact-locks.json` (by default beside
+`acceptance-locks.json`) using schema `decided.artifact-locks.v1`, keyed by
+`<note_id>:<artifact_name>`. Each record stores `note_id`, `artifact_name`,
+`command`, `sources`, `note_hash`, `source_hashes`, `input_hash`,
+`recorded_at`, `recorded_by`, and `git_commit`. The canonical input hash schema
+`decided.artifact-input-hash.v1` uses the same length-delimited framing as
+locks and proofs and covers the schema, `note_id`, `artifact_name`, `command`,
+sorted source declarations, `note_hash`, and sorted `(file_path, file_digest)`
+pairs.
+
+Provenance history is append-only. The Rust implementation appends to the
+DuckDB table `decided_artifact_ledger` in the configured ledger database; Blood
+appends to `artifact-ledger.jsonl` beside `ledger.jsonl` (default
+`plans/decided-mvp/build/artifact-ledger.jsonl`).
+
+Recording is explicit only: `wiki artifact record <note-id> [--name <name>]`
+(Rust) or `decided artifact record <note-id> [--name <name>]` (Blood).
+`--name` selects one block; the default records every artifact block on the
+note. Recording hashes the current note and sources, updates
+`artifact-locks.json`, and appends ledger rows. It never executes the declared
+command and never writes acceptance locks.
+
+Freshness is one of `CURRENT` (recorded inputs and note still match), `STALE`
+(the note, declaration, or a source changed, or a source is missing or
+unreadable), or `UNRECORDED` (never recorded). `wiki check` and `decided check`
+report per-note artifacts and summary counts (`artifacts`,
+`artifacts_current`, `artifacts_stale`, `artifacts_unrecorded`) in human and
+JSON output without executing commands. Artifact freshness is attention only:
+it never changes decision `Status`, `StatusGraph`, `check_failures`,
+`release_rejected`, or exit codes, and `--release` behavior is unchanged. If a
+belief must be checked, use an SQL check over the underlying data.
+Generated `graph.json` nodes include additive artifact metadata (`name`,
+`command`, `sources`, `line`); manifest entries are unchanged, and artifacts add
+no graph edge beyond existing `![[...]]` justification edges.
 
 ## Graph
 

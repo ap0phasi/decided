@@ -225,6 +225,19 @@ pub struct ProofObligation {
     pub line: usize,
 }
 
+/// One artifact provenance obligation attached to a graph node.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ArtifactObligation {
+    /// Artifact name from `artifact name=<name>`.
+    pub name: String,
+    /// Descriptive command text; never executed.
+    pub command: String,
+    /// Relative source paths covered by the artifact, in declaration order.
+    pub sources: Vec<String>,
+    /// 1-based line number where the artifact block was declared.
+    pub line: usize,
+}
+
 /// One node in the generated graph artifact.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct GraphNode {
@@ -237,6 +250,9 @@ pub struct GraphNode {
     /// Proof obligations declared on the note; omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proof_obligations: Vec<ProofObligation>,
+    /// Artifact provenance obligations declared on the note; omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<ArtifactObligation>,
 }
 
 /// One directed edge in the generated graph artifact.
@@ -301,6 +317,21 @@ impl GraphArtifact {
                             .collect()
                     })
                     .unwrap_or_default();
+                let artifacts = graph
+                    .notes
+                    .get(id)
+                    .map(|note| {
+                        note.artifacts
+                            .iter()
+                            .map(|block| ArtifactObligation {
+                                name: block.name.clone(),
+                                command: block.command.clone(),
+                                sources: block.sources.clone(),
+                                line: block.line,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 GraphNode {
                     id: id.clone(),
                     value_kind: site.map(|site| match site.kind {
@@ -314,6 +345,7 @@ impl GraphArtifact {
                         column: site.column,
                     }),
                     proof_obligations,
+                    artifacts,
                 }
             })
             .collect();

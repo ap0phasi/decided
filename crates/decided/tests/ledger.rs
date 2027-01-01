@@ -173,3 +173,73 @@ fn proof_ledger_appends_rows_without_changing_existing_ledger() {
     assert_eq!(pass.input_hashes, "sha256:proof");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn artifact_ledger_appends_rows_without_changing_existing_ledgers() {
+    use decided::ledger::ArtifactLedgerRow;
+
+    let dir = temp_dir("artifact-append");
+    let ledger = Ledger::new(dir.join("ledger.duckdb"));
+    ledger
+        .append_row(&row("run-1", "below-nyquist", "PASS"))
+        .unwrap();
+    ledger
+        .append_proof_row(&decided::ledger::ProofLedgerRow {
+            run_timestamp: "2026-12-28T00:00:00Z".to_string(),
+            run_id: "proof-run-1".to_string(),
+            note_id: "claim".to_string(),
+            check_name: "claim-holds".to_string(),
+            harness: "claim_holds".to_string(),
+            component: "crate::claim".to_string(),
+            command: "cargo test".to_string(),
+            result: "PASS".to_string(),
+            detail: None,
+            duration_ms: 1,
+            git_commit: "abc123".to_string(),
+            input_hashes: "sha256:proof".to_string(),
+        })
+        .unwrap();
+
+    let artifact_row = ArtifactLedgerRow {
+        run_timestamp: "2026-12-28T00:00:00Z".to_string(),
+        run_id: "artifact-run-1".to_string(),
+        note_id: "evidence".to_string(),
+        artifact_name: "report".to_string(),
+        command: "make report".to_string(),
+        sources_json: "[\"src/lib.rs\"]".to_string(),
+        note_hash: "sha256:note".to_string(),
+        source_hashes_json: "{\"src/lib.rs\":\"sha256:source\"}".to_string(),
+        input_hash: "sha256:artifact".to_string(),
+        recorded_by: "tester".to_string(),
+        git_commit: "abc123".to_string(),
+    };
+    ledger.append_artifact_row(&artifact_row).unwrap();
+    let second = ArtifactLedgerRow {
+        artifact_name: "second".to_string(),
+        input_hash: "sha256:artifact-2".to_string(),
+        ..artifact_row.clone()
+    };
+    ledger.append_artifact_rows(&[second]).unwrap();
+
+    assert_eq!(ledger.row_count().unwrap(), 1);
+    assert_eq!(ledger.proof_row_count().unwrap(), 1);
+    assert_eq!(ledger.artifact_row_count().unwrap(), 2);
+    assert_eq!(ledger.read_all().unwrap()[0].check_id, "below-nyquist");
+    let artifact_rows = ledger.read_artifact_rows().unwrap();
+    let report = artifact_rows
+        .iter()
+        .find(|row| row.artifact_name == "report")
+        .expect("report row");
+    assert_eq!(report.note_id, "evidence");
+    assert_eq!(report.command, "make report");
+    assert_eq!(report.sources_json, "[\"src/lib.rs\"]");
+    assert_eq!(report.note_hash, "sha256:note");
+    assert_eq!(
+        report.source_hashes_json,
+        "{\"src/lib.rs\":\"sha256:source\"}"
+    );
+    assert_eq!(report.input_hash, "sha256:artifact");
+    assert_eq!(report.recorded_by, "tester");
+    assert_eq!(report.git_commit, "abc123");
+    let _ = fs::remove_dir_all(&dir);
+}

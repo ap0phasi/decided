@@ -1,0 +1,411 @@
+namespace decided
+
+priv fn artifact_test_block(name: str, command: str, sources: Vec<str>) -> ArtifactBlock {
+    ArtifactBlock {
+        name: name.clone(),
+        command: command.clone(),
+        sources: sources.clone(),
+        line: 1,
+    }
+}
+
+priv fn artifact_test_hashes(a: str, b: str) -> Map<str, str> {
+    let hashes: Map<str, str> = Map.new()
+    hashes.insert("src/b.py", b.clone())
+    hashes.insert("src/a.py", a.clone())
+    hashes
+}
+
+test "artifact input hash matches reference framing" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-artifact-hash")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all(std.path.join(root, "src"))?
+        std.sys.write_text(std.path.join(root, "src/a.py"), "A\n")?
+        std.sys.write_text(std.path.join(root, "src/b.txt"), "B\n")?
+
+        let sources: Vec<str> = ["src/b.txt", "src/a.py"]
+        let block = artifact_test_block("chart", "python chart.py", sources.clone())
+        let result = decided.compute_artifact_input_hash("evidence", block.clone(), "Note body.\n", root.clone())?
+        assert result.note_hash == "sha256:7c0935804a66ae030ca4b393b6d919c22a178d569cb165c594c145b030b52563"
+        assert result.source_hashes.get_cloned_str("src/a.py") == .Some("sha256:06f961b802bc46ee168555f066d28f4f0e9afdf3f88174c1ee6f9de004fc30a0")
+        assert result.source_hashes.get_cloned_str("src/b.txt") == .Some("sha256:c0cde77fa8fef97d476c10aad3d2d54fcc2f336140d073651c2dcccf1e379fd6")
+        assert result.input_hash == "sha256:e033f6740409434bb39ed1a847e7fbf144650b7369f52ac6dafb36a04b9a0f9e"
+        assert result.input_hash.len() == 71
+
+        let ordered: Vec<str> = ["src/a.py", "src/b.txt"]
+        let ordered_result = decided.compute_artifact_input_hash(
+            "evidence",
+            artifact_test_block("chart", "python chart.py", ordered),
+            "Note body.\n",
+            root.clone(),
+        )?
+        assert ordered_result.input_hash == result.input_hash
+
+        std.sys.write_text(std.path.join(root, "src/a.py"), "A changed\n")?
+        let changed = decided.compute_artifact_input_hash("evidence", block.clone(), "Note body.\n", root.clone())?
+        assert changed.input_hash != result.input_hash
+
+        let note_changed = decided.compute_artifact_input_hash("evidence", block.clone(), "Different body.\n", root.clone())?
+        assert note_changed.note_hash != result.note_hash
+        assert note_changed.input_hash != result.input_hash
+
+        let missing_sources: Vec<str> = ["src/missing.py"]
+        let missing = try decided.compute_artifact_input_hash(
+            "evidence",
+            artifact_test_block("chart", "python chart.py", missing_sources),
+            "Note body.\n",
+            root,
+        )
+        let error = match missing {
+            .Ok(_) => "",
+            .Err(e) => decided.Error.describe(e),
+        }
+        assert error.contains("missing")
+        assert error.contains("src/missing.py")
+    }
+}
+
+test "artifact input hash walks directories and skips excluded dirs" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-artifact-dir")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = std.r#test.TempDir.path(tmp)
+        let root = std.path.join(base, "root")
+        let mirror = std.path.join(base, "mirror")
+        std.sys.Fs.make_dir_all(std.path.join(root, "assets/nested"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "assets/.hidden"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "assets/plans"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "assets/target"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "assets/out"))?
+        std.sys.Fs.make_dir_all(std.path.join(mirror, "assets/nested"))?
+        std.sys.write_text(std.path.join(root, "assets/keep.txt"), "keep\n")?
+        std.sys.write_text(std.path.join(root, "assets/nested/mod.txt"), "mod\n")?
+        std.sys.write_text(std.path.join(mirror, "assets/nested/mod.txt"), "mod\n")?
+        std.sys.write_text(std.path.join(mirror, "assets/keep.txt"), "keep\n")?
+        std.sys.write_text(std.path.join(root, "assets/.hidden/secret.txt"), "ignored\n")?
+        std.sys.write_text(std.path.join(root, "assets/plans/skip.txt"), "ignored\n")?
+        std.sys.write_text(std.path.join(root, "assets/target/skip.txt"), "ignored\n")?
+        std.sys.write_text(std.path.join(root, "assets/out/skip.txt"), "ignored\n")?
+
+        let sources: Vec<str> = ["assets"]
+        let block = artifact_test_block("bundle", "tar czf out.tgz assets", sources.clone())
+        let dir_hash = decided.compute_artifact_input_hash("evidence", block.clone(), "Note.\n", root.clone())?
+        assert dir_hash.source_hashes.len() == 2
+        assert dir_hash.source_hashes.contains("assets/keep.txt")
+        assert dir_hash.source_hashes.contains("assets/nested/mod.txt")
+        let mirror_hash = decided.compute_artifact_input_hash("evidence", block.clone(), "Note.\n", mirror)?
+        assert mirror_hash.input_hash == dir_hash.input_hash
+
+        std.sys.write_text(std.path.join(root, "assets/.hidden/secret.txt"), "still ignored\n")?
+        std.sys.write_text(std.path.join(root, "assets/plans/skip.txt"), "still ignored\n")?
+        std.sys.write_text(std.path.join(root, "assets/nested/mod.txt"), "mod changed\n")?
+        let after = decided.compute_artifact_input_hash("evidence", block, "Note.\n", root)?
+        assert after.input_hash != dir_hash.input_hash
+        assert after.source_hashes.contains("assets/nested/mod.txt")
+    }
+}
+
+test "artifact freshness transitions and detail" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-artifact-fresh")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all(std.path.join(root, "src"))?
+        std.sys.write_text(std.path.join(root, "src/chart.py"), "print('chart')\n")?
+        let sources: Vec<str> = ["src/chart.py"]
+        let block = artifact_test_block("chart", "python chart.py", sources)
+        let records = ArtifactLockFile.new()
+        assert decided.freshness_with_detail(records, "evidence", block.clone(), "Note.\n", root.clone()).0 == ArtifactResult.Unrecorded
+        assert decided.freshness_with_detail(records, "evidence", block.clone(), "Note.\n", root.clone()).1 is .None
+
+        let record = decided.record_artifact(
+            "evidence",
+            block.clone(),
+            "Note.\n",
+            root.clone(),
+            "2027-01-01T00:00:00Z",
+            "tester",
+            "abc123",
+        )?
+        let lock = ArtifactLockFile.new()
+        ArtifactLockFile.insert_record(mut lock, record)
+        let current = decided.freshness_with_detail(lock, "evidence", block.clone(), "Note.\n", root.clone())
+        assert current.0 == ArtifactResult.Current
+        assert current.1 is .None
+        let current_method = ArtifactLockFile.freshness(lock, "evidence", block.clone(), "Note.\n", root.clone())
+        assert current_method.0 == ArtifactResult.Current
+
+        std.sys.write_text(std.path.join(root, "src/chart.py"), "print('changed')\n")?
+        let stale_source = decided.freshness_with_detail(lock, "evidence", block.clone(), "Note.\n", root.clone())
+        assert stale_source.0 == ArtifactResult.Stale
+        match stale_source.1 {
+            .Some(detail) => assert detail.contains("changed"),
+            .None => assert false,
+        }
+
+        let stale_note = decided.freshness_with_detail(lock, "evidence", block.clone(), "Other note.\n", root)
+        assert stale_note.0 == ArtifactResult.Stale
+        match stale_note.1 {
+            .Some(detail) => assert detail.contains("changed"),
+            .None => assert false,
+        }
+
+        let missing_sources: Vec<str> = ["src/missing.py"]
+        let missing_block = artifact_test_block("chart", "python chart.py", missing_sources)
+        let missing_lock = ArtifactLockFile.new()
+        ArtifactLockFile.insert_record(
+            mut missing_lock,
+            ArtifactRecord {
+                note_id: "evidence",
+                artifact_name: "chart",
+                command: "python chart.py",
+                sources: missing_block.sources.clone(),
+                note_hash: "sha256:note",
+                source_hashes: Map.new<str, str>(),
+                input_hash: "sha256:old",
+                recorded_at: "2027-01-01T00:00:00Z",
+                recorded_by: "tester",
+                git_commit: "abc123",
+            },
+        )
+        let missing = decided.freshness_with_detail(missing_lock, "evidence", missing_block, "Note.\n", root)
+        assert missing.0 == ArtifactResult.Stale
+        match missing.1 {
+            .Some(detail) => {
+                assert detail.contains("artifact input error")
+                assert detail.contains("missing")
+            },
+            .None => assert false,
+        }
+    }
+}
+
+test "artifact lock json round trip and path helpers" {
+    let lock = ArtifactLockFile.new()
+    ArtifactLockFile.insert_record(
+        mut lock,
+        ArtifactRecord {
+            note_id: "b",
+            artifact_name: "y",
+            command: "cmd-b",
+            sources: ["src/b.py"],
+            note_hash: "sha256:b-note",
+            source_hashes: artifact_test_hashes("sha256:a-file", "sha256:b-file"),
+            input_hash: "sha256:b-input",
+            recorded_at: "2027-01-02T00:00:00Z",
+            recorded_by: "bob",
+            git_commit: "bbb",
+        },
+    )
+    ArtifactLockFile.insert_record(
+        mut lock,
+        ArtifactRecord {
+            note_id: "a",
+            artifact_name: "x",
+            command: "cmd-a",
+            sources: ["src/a.py", "src/b.py"],
+            note_hash: "sha256:a-note",
+            source_hashes: artifact_test_hashes("sha256:a-file", "sha256:b-file"),
+            input_hash: "sha256:a-input",
+            recorded_at: "2027-01-01T00:00:00Z",
+            recorded_by: "ana",
+            git_commit: "aaa",
+        },
+    )
+    let json = ArtifactLockFile.to_json(lock)
+    assert json.ends_with("\n")
+    assert json.starts_with("{\n  \"schema\": \"decided.artifact-locks.v1\"")
+    let key_a = std.text.find_sub_in(json, 0, json.len(), "\"a:x\"")
+    let key_b = std.text.find_sub_in(json, 0, json.len(), "\"b:y\"")
+    assert (key_a ?? 0) < (key_b ?? 0)
+    let file_a = std.text.find_sub_in(json, 0, json.len(), "\"src/a.py\"")
+    let file_b = std.text.find_sub_in(json, 0, json.len(), "\"src/b.py\"")
+    assert (file_a ?? 0) < (file_b ?? 0)
+
+    let parsed = ArtifactLockFile.from_json(json)?
+    assert parsed.schema == ARTIFACT_LOCK_SCHEMA
+    assert parsed.records.len() == 2
+    match ArtifactLockFile.record(parsed, "a", "x") {
+        .Some(record) => {
+            assert record.command == "cmd-a"
+            assert record.sources.len() == 2
+            assert record.note_hash == "sha256:a-note"
+            assert record.input_hash == "sha256:a-input"
+            assert record.recorded_by == "ana"
+            assert record.git_commit == "aaa"
+            assert record.source_hashes.get_cloned_str("src/a.py") == .Some("sha256:a-file")
+            assert record.source_hashes.get_cloned_str("src/b.py") == .Some("sha256:b-file")
+        },
+        .None => assert false,
+    }
+    assert artifact_record_key("a", "x") == "a:x"
+    assert decided_artifact_bad_schema_is_err()
+    assert artifact_lock_path("acceptance-locks.json") == "artifact-locks.json"
+    assert artifact_lock_path("plans/build/acceptance-locks.json").ends_with("artifact-locks.json")
+    assert default_artifact_lock_path().ends_with("artifact-locks.json")
+    assert artifact_ledger_path("ledger.jsonl") == "artifact-ledger.jsonl"
+    assert artifact_ledger_path("plans/build/ledger.jsonl").ends_with("artifact-ledger.jsonl")
+    assert default_artifact_ledger_path().ends_with("artifact-ledger.jsonl")
+}
+
+priv fn decided_artifact_bad_schema_is_err() -> bool {
+    let result = try ArtifactLockFile.from_json("{\"schema\": \"decided.artifact-locks.v2\", \"records\": {}}")
+    result.is_err()
+}
+
+test "loads and saves artifact lock files" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-artifact-save")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let path = std.path.join(dir, "nested/artifact-locks.json")
+        let lock = ArtifactLockFile.new()
+        ArtifactLockFile.insert_record(
+            mut lock,
+            ArtifactRecord {
+                note_id: "note",
+                artifact_name: "chart",
+                command: "cmd",
+                sources: ["a.py"],
+                note_hash: "sha256:n",
+                source_hashes: Map.new<str, str>(),
+                input_hash: "sha256:i",
+                recorded_at: "t",
+                recorded_by: "u",
+                git_commit: "g",
+            },
+        )
+        save_artifact_lock_file(path.clone(), lock.clone())?
+        let loaded = load_artifact_lock_file(path.clone())?
+        assert loaded.records.len() == 1
+        let via_method = ArtifactLockFile.load(path)?
+        assert via_method.records.len() == 1
+        let stored = ArtifactLockFile.record(loaded, "note", "chart")
+        match stored {
+            .Some(found) => assert found.input_hash == "sha256:i",
+            .None => assert false,
+        }
+        let missing_path = std.path.join(dir, "missing/artifact-locks.json")
+        let default_file = load_artifact_lock_file_or_default(missing_path.clone())?
+        assert default_file.schema == ARTIFACT_LOCK_SCHEMA
+        assert default_file.records.len() == 0
+        let via_default = ArtifactLockFile.load_or_default(missing_path)?
+        assert via_default.records.len() == 0
+    }
+}
+
+test "record_artifacts writes lock and artifact ledger without executing commands" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-artifact-record")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all(std.path.join(root, "wiki"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "analysis"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "evidence"))?
+        std.sys.write_text(std.path.join(root, "analysis/chart.py"), "print('chart')\n")?
+        std.sys.write_text(std.path.join(root, "evidence/imu.csv"), "ts,value\n")?
+        std.sys.write_text(
+            std.path.join(root, "wiki/evidence.md"),
+            r#"# Evidence
+
+```artifact name=chart
+command = python -c "open('artifact_marker.txt', 'w').write('ran')"
+sources = analysis/chart.py, evidence/imu.csv
+```
+
+```artifact name=table
+command = echo table
+```
+"#,
+        )?
+        std.sys.write_text(std.path.join(root, "wiki/plain.md"), "Plain note.\n")?
+
+        let selected = decided.record_artifacts(RecordOptions {
+            note_id: "evidence",
+            artifact_name: .Some("chart"),
+            root: root.clone(),
+            recorded_by: .Some("tester"),
+            git_commit: .Some("abc123"),
+        })?
+        assert selected.note_id == "evidence"
+        assert selected.records.len() == 1
+        assert selected.records[0].artifact_name == "chart"
+        assert selected.records[0].sources.len() == 2
+        assert selected.records[0].recorded_by == "tester"
+        assert selected.records[0].git_commit == "abc123"
+        assert selected.recorded_by == "tester"
+        assert selected.recorded_at.len() > 0
+        assert selected.artifact_lock_file.ends_with("artifact-locks.json")
+        assert selected.artifact_ledger.ends_with("artifact-ledger.jsonl")
+        let human = selected.render_human()
+        assert human.starts_with("recorded evidence:chart sha256:")
+        assert human.contains("recorded_by: tester")
+        let report_json = selected.render_json()
+        assert report_json.ends_with("\n")
+        assert report_json.contains("\"command\": \"artifact record\"")
+        assert report_json.contains("\"artifact_name\": \"chart\"")
+
+        let lock = load_artifact_lock_file(selected.artifact_lock_file.clone())?
+        assert lock.records.len() == 1
+        match ArtifactLockFile.record(lock, "evidence", "chart") {
+            .Some(record) => {
+                assert record.command == "python -c \"open('artifact_marker.txt', 'w').write('ran')\""
+                assert record.note_hash.starts_with("sha256:")
+                assert record.source_hashes.len() == 2
+                assert record.input_hash.starts_with("sha256:")
+                assert record.recorded_by == "tester"
+                assert record.git_commit == "abc123"
+            },
+            .None => assert false,
+        }
+        let rows = read_artifact_ledger(selected.artifact_ledger.clone())?
+        assert rows.len() == 1
+        assert rows[0].note_id == "evidence"
+        assert rows[0].artifact_name == "chart"
+        assert rows[0].command == selected.records[0].command
+        assert rows[0].sources_json.contains("analysis/chart.py")
+        assert rows[0].source_hashes_json.contains("\"analysis/chart.py\"")
+        assert rows[0].note_hash == selected.records[0].note_hash
+        assert rows[0].input_hash == selected.records[0].input_hash
+        assert rows[0].recorded_by == "tester"
+        assert rows[0].git_commit == "abc123"
+        assert rows[0].run_id.starts_with("${selected.recorded_at}-")
+
+        let all = decided.record_artifacts(RecordOptions {
+            note_id: "evidence",
+            root: root.clone(),
+            recorded_by: .Some("tester"),
+            git_commit: .Some("abc123"),
+        })?
+        assert all.records.len() == 2
+        assert all.records[0].artifact_name == "chart"
+        assert all.records[1].artifact_name == "table"
+        let lock_after = load_artifact_lock_file(all.artifact_lock_file.clone())?
+        assert lock_after.records.len() == 2
+        assert ArtifactLockFile.record(lock_after, "evidence", "table") is .Some
+        let rows_after = read_artifact_ledger(all.artifact_ledger.clone())?
+        assert rows_after.len() == 3
+
+        assert !std.sys.Fs.exists(std.path.join(root.clone(), "artifact_marker.txt"))?
+        assert !std.sys.Fs.exists("artifact_marker.txt")?
+
+        let unknown_name = try decided.record_artifacts(RecordOptions {
+            note_id: "evidence",
+            artifact_name: .Some("missing"),
+            root: root.clone(),
+        })
+        assert unknown_name.is_err()
+        let no_blocks = try decided.record_artifacts(RecordOptions {
+            note_id: "plain",
+            root: root.clone(),
+        })
+        assert no_blocks.is_err()
+        let missing_note = try decided.record_artifacts(RecordOptions {
+            note_id: "does_not_exist",
+            root,
+        })
+        assert missing_note.is_err()
+    }
+}

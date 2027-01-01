@@ -418,6 +418,50 @@ fn graph_manifest_cli_emits_additive_proof_obligations() {
 }
 
 #[test]
+fn graph_manifest_cli_emits_additive_artifact_obligations() {
+    let fixture = Fixture::new("artifact-obligations");
+    fixture.write(
+        "wiki/evidence.md",
+        "Evidence note.\n\n```artifact name=report\ncommand = cargo run -q -p gen -- report\nsources = src/lib.rs, docs/out.md\n```\n",
+    );
+    fixture.write("src/lib.rs", "fn f() {}\n");
+    let output = fixture.command(&[
+        "graph",
+        "--wiki-dir",
+        fixture.wiki.to_str().unwrap(),
+        "--scan",
+        fixture.base.to_str().unwrap(),
+        "--output",
+        fixture.base.join("artifact-graph.json").to_str().unwrap(),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let graph_json: Value = serde_json::from_str(
+        &fs::read_to_string(fixture.base.join("artifact-graph.json")).unwrap(),
+    )
+    .unwrap();
+    let node = graph_json["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == "evidence")
+        .expect("artifact node");
+    assert_eq!(
+        node["artifacts"],
+        serde_json::json!([{
+            "name": "report",
+            "command": "cargo run -q -p gen -- report",
+            "sources": ["src/lib.rs", "docs/out.md"],
+            "line": 3
+        }])
+    );
+}
+
+#[test]
 fn graph_manifest_cli_emits_admissible_ranges() {
     let fixture = Fixture::new("admissible-ranges");
     fixture.standard_wiki();

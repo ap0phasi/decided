@@ -311,6 +311,28 @@ pub fn graph_json(wiki: Wiki, scan: Scan) -> str {
             }
             w.end_array()
         }
+        let artifacts: Vec<ArtifactBlock> = match note_opt {
+            .Some(note) => note.artifacts.clone(),
+            .None => [],
+        }
+        if artifacts.len() > 0 {
+            w.key("artifacts")
+            w.begin_array()
+            for block in artifacts {
+                w.begin_object()
+                w.field_str("name", block.name.clone())
+                w.field_str("command", block.command.clone())
+                w.key("sources")
+                w.begin_array()
+                for source in block.sources {
+                    w.str(source)
+                }
+                w.end_array()
+                w.field_u64("line", block.line)
+                w.end_object()
+            }
+            w.end_array()
+        }
         w.end_object()
     }
     w.end_array()

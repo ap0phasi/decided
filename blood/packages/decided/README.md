@@ -3,15 +3,18 @@
 The `decided` Blood core library implements the pure, file-oriented parts of
 the model: value carriers, wiki parsing and graph validation, source scanning,
 acceptance lock hashing/JSON, status propagation, proof input hashing/freshness,
-SQLite-backed `sources.sql` loading and query execution, an append-only JSONL
-ledger, `check`/`accept` orchestration with human/JSON reports, and
-manifest/graph JSON artifacts.
+artifact provenance hashing/freshness/recording, SQLite-backed `sources.sql`
+loading and query execution, append-only JSONL query and artifact ledgers,
+`check`/`accept` orchestration with human/JSON reports, and manifest/graph JSON
+artifacts.
 
 It is one package in the Blood workspace, alongside the `decided` CLI, terminal
 UI, native desktop UI, and the worked example. Proof command execution remains
 Rust `wiki prove` (Blood checks proof freshness read-only), admissible range
-enforcement in `decided check` is still a follow-up, the ledger is JSONL, SQL
-runs on SQLite, and Beads is the only feature not ported.
+enforcement in `decided check` is still a follow-up, the ledgers are JSONL, SQL
+runs on SQLite, and Beads is the only feature not ported. Artifact commands are
+never executed, no output bytes or hashes are stored, and artifact freshness is
+attention only.
 
 All files use `namespace decided`. Call sites spell the value constructors as
 `decided.decided(...)`, `decided.open(...)`, and `decided.derive(...)`.
@@ -19,7 +22,7 @@ All files use `namespace decided`. Call sites spell the value constructors as
 ## Workspace
 
 - [`decided-cli`](../decided-cli/README.md) — `decided` CLI (`check`, `accept`,
-  `manifest`, `graph`).
+  `artifact record`, `manifest`, `graph`).
 - [`decided-tui`](../decided-tui/README.md) — terminal UI built on `tui`.
 - [`decided-ui`](../decided-ui/README.md) — native desktop UI built on `ui`.
 - [`examples/blood/worked`](../../../examples/blood/worked/README.md) — worked
@@ -48,9 +51,10 @@ the source scanner, not by runtime I/O.
   `Status.as_str`, `Status.is_ok`, `Status.is_provisional`
 - `BuildMode` (`Draft`, `Release`), `BuildMode.as_str`, `BuildMode.permits`
 - `CodeSite`, `Link`, `Substitution`, `SqlParameter`, `SqlBlockKind`,
-  `SqlBlock`, `ProofBlock`
+  `SqlBlock`, `ProofBlock`, `ArtifactBlock`
 - `SqlBlock.code_parameters(block) -> Vec<SqlParameter>` (excludes `$as_of`)
-- `Note` with `Note.check_blocks`, `Note.ready_blocks`, `Note.proof_block`
+- `Note` with `Note.check_blocks`, `Note.ready_blocks`, `Note.proof_block`,
+  `Note.artifact_block`, and `Note.artifacts`
 - `Wiki { pub notes: Map<str, Note>, pub ids: Vec<str> }` with
   `Wiki.contains`, `Wiki.get`, `Wiki.len`
 - `ValueKind` (`Decided`, `Open`, `Derive`) and `ValueKind.as_str`
@@ -68,11 +72,11 @@ the source scanner, not by runtime I/O.
 - `Wiki.load(wiki_dir)` method alias
 
 Parsing follows the Rust reference: backtick/tilde fences, named
-`sql check=`, `sql ready=`, and `proof check=` blocks, exact duplicate-name
-checks, proof key validation, `sources` relative-path validation, prose
-`[[x]]` / `![[x]]` / `{{id}}` scanning with assignment rejection, SQL
-single-statement read-only validation, and `$id` parameter extraction ignoring
-quoted strings and SQL comments.
+`sql check=`, `sql ready=`, `proof check=`, and `artifact name=` blocks, exact
+duplicate-name checks, proof and artifact key validation, `sources`
+relative-path validation, prose `[[x]]` / `![[x]]` / `{{id}}` scanning with
+assignment rejection, SQL single-statement read-only validation, and `$id`
+parameter extraction ignoring quoted strings and SQL comments.
 
 The SQL validator rejects the shared forbidden-keyword set as whole words
 outside strings/comments and rejects external-access functions (`read_*` and
@@ -174,6 +178,37 @@ deduplicated. Proof freshness is read-only: no proof commands are executed.
 a declared proof source that is a symlink is rejected as unreadable instead of
 traversed.
 
+### `artifact.blood`
+
+- `ARTIFACT_LOCK_SCHEMA = "decided.artifact-locks.v1"`,
+  `ARTIFACT_INPUT_HASH_SCHEMA = "decided.artifact-input-hash.v1"`,
+  `DEFAULT_ARTIFACT_LOCK_FILE_NAME = "artifact-locks.json"`,
+  `DEFAULT_ARTIFACT_LEDGER_FILE_NAME = "artifact-ledger.jsonl"`
+- `ArtifactResult` (`Current`, `Stale`, `Unrecorded`) with `as_str`
+- `ArtifactRecord`, `ArtifactInputHash`, `ArtifactLockFile`
+- `artifact_record_key(note_id, artifact_name) -> "<note_id>:<artifact_name>"`
+- `artifact_lock_path`, `default_artifact_lock_path`,
+  `artifact_ledger_path`, `default_artifact_ledger_path`
+- `ArtifactLockFile.new`, `insert_record`, `record`, `freshness`,
+  `freshness_with_detail`, `to_json`, `from_json`
+- `load_artifact_lock_file`, `load_artifact_lock_file_or_default`,
+  `save_artifact_lock_file`
+- `compute_artifact_input_hash`, `record_artifact`
+- `RecordOptions`, `RecordReport` with `render_human`/`render_json`, and
+  `record_artifacts`
+
+Artifact input hashes use the same length-delimited framing as locks/proofs
+(`name=u64_be(len):value\n`) and cover the schema, note ID, artifact name,
+command, sorted source declarations, full note content hash, and sorted
+`(file_path, file_digest)` pairs. Files hash their raw bytes; directories
+recursively include regular files sorted by relative path, skipping hidden
+directories, `target`, `worktrees`, `plans`, `vendor`, `node_modules`, `dist`,
+`out`, and symlinks. `record_artifacts` selects `--name` or all artifact blocks
+on a note, writes `artifact-locks.json`, and appends `artifact-ledger.jsonl`
+beside `ledger.jsonl` (default `plans/decided-mvp/build/artifact-ledger.jsonl`).
+Commands are never executed, no output bytes or hashes are stored, and freshness
+is read-only.
+
 ### `sources.blood`
 
 - `load_sources(sources_path, root) needs { std.sys.Fs, sql.Db } fails { Error }`
@@ -208,23 +243,30 @@ DuckDB (no `median`, `quantile_cont`, or DuckDB CSV functions in wiki SQL).
 
 ### `ledger.blood`
 
-- `DEFAULT_LEDGER_FILE = "plans/decided-mvp/build/ledger.jsonl"`
-- `LedgerRow`
+- `DEFAULT_LEDGER_FILE = "plans/decided-mvp/build/ledger.jsonl"`,
+  `DEFAULT_ARTIFACT_LEDGER_FILE = "plans/decided-mvp/build/artifact-ledger.jsonl"`
+- `LedgerRow`, `ArtifactLedgerRow`
 - `append_ledger(path, rows) needs { std.sys.Fs } fails { Error }`
 - `read_ledger(path) -> Vec<LedgerRow> needs { std.sys.Fs } fails { Error }`
+- `append_artifact_ledger(path, rows) needs { std.sys.Fs } fails { Error }`
+- `read_artifact_ledger(path) -> Vec<ArtifactLedgerRow> needs { std.sys.Fs } fails { Error }`
 
 Rows are JSON objects, one per line, with `detail` and `decision_status`
-written as `null` when absent. Append creates parent directories and preserves
+written as `null` when absent. Artifact ledger rows record run metadata, note
+and artifact IDs, command text, source arrays/hashes JSON, note/input hashes,
+recorder, and git commit. Append creates parent directories and preserves
 existing rows; a missing ledger reads as empty and malformed JSON lines fail.
 
 ### `check.blood`
 
-- `CheckOptions`, `QueryReport`, `ProofReport`, `NoteReport`, `CheckReport`
+- `CheckOptions`, `QueryReport`, `ProofReport`, `ArtifactReport`, `NoteReport`,
+  `CheckReport`
 - `CheckOptions` defaults: `wiki_dir = "wiki"`, `sources = "sources.sql"`,
   `ledger = DEFAULT_LEDGER_FILE`, `lock_file = ""` (defaults to
   `plans/decided-mvp/build/acceptance-locks.json` under `root`),
-  `root = "."`, `scan_root = ""` (defaults to `root`), `mode = .Draft`,
-  `as_of = .None`
+  `artifact_lock_file = ""` (defaults to `artifact-locks.json` beside the
+  acceptance lock file), `root = "."`, `scan_root = ""` (defaults to `root`),
+  `mode = .Draft`, `as_of = .None`
 - `CheckReport.exit_code`, `CheckReport.render_human`, `CheckReport.render_json`
 - `compute_current_locks(wiki, scan) -> Map<str, AcceptanceLock> fails { Error }`
 - `check(options) -> CheckReport needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Error }`
@@ -233,15 +275,20 @@ existing rows; a missing ledger reads as empty and malformed JSON lines fail.
 - `accept(options) -> AcceptReport needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Error }`
 
 `check` loads and validates the wiki, scans and validates sites, computes
-current locks (justification plus data-flow dependencies), loads acceptance and
-proof lock files, runs every SQL block in an in-memory SQLite database, reads
-proof freshness without executing proofs, computes statuses, appends one
-ledger row per query, and reports draft/release results. If `sources.sql` is
-missing, checks run without tables and fail with query errors; if it exists
-but cannot be loaded, `check` fails with that error. `accept` is the only
-Blood path that writes acceptance locks; it computes the note's current lock
-and records the acceptance timestamp and user (`accepted_by`, then `USER`,
-then `USERNAME`, then `"blood accept"`).
+current locks (justification plus data-flow dependencies), loads acceptance,
+proof, and artifact lock files, runs every SQL block in an in-memory SQLite
+database, reads proof freshness without executing proofs, computes artifact
+freshness read-only (`CURRENT`/`STALE`/`UNRECORDED`), computes statuses, appends
+one ledger row per query, and reports draft/release results. Its JSON report
+includes per-note `artifacts` plus summary counts `artifacts`,
+`artifacts_current`, `artifacts_stale`, and `artifacts_unrecorded`; artifact
+freshness is attention only and never changes `Status`, `check_failures`,
+`release_rejected`, or `CheckReport.exit_code`. If `sources.sql` is missing,
+checks run without tables and fail with query errors; if it exists but cannot be
+loaded, `check` fails with that error. `accept` is the only Blood path that
+writes acceptance locks; it computes the note's current lock and records the
+acceptance timestamp and user (`accepted_by`, then `USER`, then `USERNAME`, then
+`"blood accept"`).
 
 ### `artifacts.blood`
 
@@ -249,8 +296,10 @@ then `USERNAME`, then `"blood accept"`).
 - `graph_json(wiki, scan) -> str` (`decided.graph.v1`)
 
 Manifest entries are sorted by code site and note ID; graph nodes are sorted by
-ID and edges include wiki mention/justification/substitution/SQL-parameter
-edges (`origin: "wiki"`) and derive data-flow edges (`origin: "code"`). Both
+ID and include additive `artifacts` metadata (`name`, `command`, `sources`,
+`line`) when declared. Graph edges include wiki
+mention/justification/substitution/SQL-parameter edges (`origin: "wiki"`) and
+derive data-flow edges (`origin: "code"`); artifacts add no new edge. Both
 include sorted `admissible_ranges` only when present.
 
 ## Tests
@@ -259,10 +308,11 @@ Sibling `*_tests.blood` files cover value construction, scalar rendering,
 wiki parsing and error cases, graph link/cycle/call-site validation, scanner
 recognition and skip rules, admissible ranges, lock hash vectors and JSON
 round-trips, status precedence and graph propagation/cycles, proof hashing,
-lock JSON, and freshness transitions, SQLite source loading and CSV parsing,
-SQL parameter substitution and check/ready outcomes, JSONL ledger appends,
-`check`/`accept` orchestration with reports and proof freshness, and
-manifest/graph artifacts.
+lock JSON, and freshness transitions, artifact input hashing, freshness
+transitions, recording, and JSON round-trips, SQLite source loading and CSV
+parsing, SQL parameter substitution and check/ready outcomes, JSONL query and
+artifact ledger appends, `check`/`accept` orchestration with reports and
+proof/artifact freshness, and manifest/graph artifacts.
 
 Run from the repository root:
 

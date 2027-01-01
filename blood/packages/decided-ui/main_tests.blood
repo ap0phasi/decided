@@ -189,6 +189,52 @@ test "loads notes from a temp fixture and draws headlessly" {
     }
 }
 
+test "draws artifact provenance in detail pane" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-ui-artifact")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all(std.path.join(root, "wiki"))?
+        std.sys.write_text(std.path.join(root, "sources.sql"), "")?
+        std.sys.write_text(
+            std.path.join(root, "wiki/charted.md"),
+            r#"# Charted
+
+```artifact name=chart
+command = python chart.py
+```
+"#,
+        )?
+        let config = AppConfig {
+            root: root.clone(),
+            wiki_dir: "wiki",
+            sources: "sources.sql",
+            scan_root: "",
+            lock_file: "",
+            ledger: "",
+            mode: decided.BuildMode.Draft,
+        }
+        let state = load_state(config)
+        assert state.report.notes.len() == 1
+        assert state.report.notes[0].artifacts.len() == 1
+        assert state.report.notes[0].artifacts[0].name == "chart"
+        assert state.report.notes[0].artifacts[0].result == decided.ArtifactResult.Unrecorded
+        assert decided.ArtifactResult.as_str(state.report.notes[0].artifacts[0].result) == "UNRECORDED"
+
+        let w = ui.Scene.open<Msg>(128, 960.0, 640.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(state, mut sh, ui.OutlineText {}, draw)
+        assert w.rect_of(
+            ui.key("root")
+                .child("main")
+                .child("detail_panel")
+                .child("detail_scroll")
+                .child("artifacts_heading"),
+        ) is .Some(_)
+    }
+}
+
 test "accept action writes the lock and reloads status" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("decided-ui-accept")?

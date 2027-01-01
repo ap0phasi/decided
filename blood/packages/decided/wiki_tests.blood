@@ -116,6 +116,54 @@ test "rejects malformed fences and proof blocks" {
     assert unterminated.is_err()
 }
 
+test "parses artifact blocks with and without sources" {
+    let source = "Evidence.\n\n```artifact name=pilot-chart\ncommand = python chart.py --out chart.png\nsources = analysis/chart.py, evidence/imu.csv\n```\n"
+    let note = decided.parse_note("evidence_chart", source)?
+    assert note.artifacts.len() == 1
+    let block = note.artifacts[0]
+    assert block.name == "pilot-chart"
+    assert block.command == "python chart.py --out chart.png"
+    assert block.sources.len() == 2
+    assert block.sources[0] == "analysis/chart.py"
+    assert block.sources[1] == "evidence/imu.csv"
+    assert block.line == 3
+    let found = decided.Note.artifact_block(note, "pilot-chart")
+    match found {
+        .Some(found_block) => assert found_block.command == "python chart.py --out chart.png",
+        .None => assert false,
+    }
+    let missing = decided.Note.artifact_block(note, "other")
+    assert missing is .None
+
+    let no_sources = decided.parse_note("a", "```artifact name=plot\ncommand = python plot.py\n```\n")?
+    assert no_sources.artifacts.len() == 1
+    assert no_sources.artifacts[0].name == "plot"
+    assert no_sources.artifacts[0].sources.len() == 0
+    assert no_sources.artifacts[0].line == 1
+}
+
+test "rejects malformed artifact blocks" {
+    assert (try decided.parse_note("a", "```artifact\ncommand = c\n```\n")).is_err()
+    assert (try decided.parse_note("a", "```artifact foo=bar\ncommand = c\n```\n")).is_err()
+    assert (try decided.parse_note("a", "```artifact name=bad/name\ncommand = c\n```\n")).is_err()
+    assert (try decided.parse_note("a", "```artifact name=plot extra=one\ncommand = c\n```\n")).is_err()
+    assert (try decided.parse_note("a", "```artifact name=plot\nsources = a.py\n```\n")).is_err()
+    assert (try decided.parse_note("a", "```artifact name=plot\ncommand = c\nunknown = x\n```\n")).is_err()
+    assert (try decided.parse_note("a", "```artifact name=plot\ncommand = c\ncommand = d\n```\n")).is_err()
+    assert (try decided.parse_note("a", "```artifact name=plot\ncommand = c\nsources = a.py\nsources = b.py\n```\n")).is_err()
+    assert (try decided.parse_note("a", "```artifact name=plot\ncommand = c\nsources = /abs/a.py\n```\n")).is_err()
+    assert (try decided.parse_note("a", "```artifact name=plot\ncommand = c\nsources = src/../a.py\n```\n")).is_err()
+    assert (try decided.parse_note("a", "```artifact name=plot\ncommand = c\nsources = a.py, , b.py\n```\n")).is_err()
+    assert (try decided.parse_note("a", "```artifact name=plot\ncommand = c\n```\n```artifact name=plot\ncommand = d\n```\n")).is_err()
+    assert (try decided.parse_note("a", "```artifact name=Plot_1\ncommand = c\n```\n")).is_ok()
+
+    let unterminated = try decided.parse_note("a", "```artifact name=plot\ncommand = c\n")
+    match unterminated {
+        .Err(e) => assert decided.Error.describe(e).contains("unterminated artifact fenced block"),
+        .Ok(_) => assert false,
+    }
+}
+
 test "loads wiki directory" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("decided-wiki")?

@@ -224,7 +224,7 @@ SELECT 1 AS ok WHERE 1 = 0
         assert human.contains("  check always-fails: FAIL (query returned 1 row(s))\n")
         assert human.contains("  ready pilot-results: WAITING\n")
         assert human.contains("open_decisions: open_note, open_site\n")
-        assert human.contains("summary: notes=4 queries=3 check_failures=1 release_rejected=2 proved=0 failed=0 stale=0 missing=0\n")
+        assert human.contains("summary: notes=4 queries=3 check_failures=1 release_rejected=2 proved=0 failed=0 stale=0 missing=0 artifacts=0 artifacts_current=0 artifacts_stale=0 artifacts_unrecorded=0\n")
         assert human.contains("release rejected provisional decisions: open_note, open_site\n")
 
         let json = report.render_json()
@@ -433,6 +433,107 @@ command = cargo test claim_holds
         assert stale_report.statuses.get_cloned_str("claim") == .Some(Status.Fail)
         assert stale_report.stale == 1
         assert stale_report.exit_code() == 1
+    }
+}
+
+test "check reports artifact freshness without affecting status or exit code" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-check-artifact")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all(std.path.join(root, "wiki"))?
+        std.sys.Fs.make_dir_all(std.path.join(root, "evidence"))?
+        std.sys.write_text(std.path.join(root, "evidence/imu.csv"), "ts,value\n")?
+        std.sys.write_text(
+            std.path.join(root, "wiki/evidence.md"),
+            r#"# Evidence
+
+```artifact name=chart
+command = python chart.py
+sources = evidence/imu.csv
+```
+"#,
+        )?
+
+        let unrecorded = decided.check(CheckOptions { root: root.clone() })?
+        assert unrecorded.artifacts == 1
+        assert unrecorded.artifacts_current == 0
+        assert unrecorded.artifacts_stale == 0
+        assert unrecorded.artifacts_unrecorded == 1
+        assert unrecorded.statuses.get_cloned_str("evidence") == .Some(Status.Unaccepted)
+        assert unrecorded.exit_code() == 0
+        match check_find_note(unrecorded.clone(), "evidence") {
+            .Some(note) => {
+                assert note.artifacts.len() == 1
+                assert note.artifacts[0].name == "chart"
+                assert note.artifacts[0].result == ArtifactResult.Unrecorded
+                assert note.artifacts[0].detail is .None
+            },
+            .None => assert false,
+        }
+        let unrecorded_human = unrecorded.render_human()
+        assert unrecorded_human.contains("  artifact chart: UNRECORDED\n")
+        assert unrecorded_human.contains("summary: notes=1 queries=0 check_failures=0 release_rejected=0 proved=0 failed=0 stale=0 missing=0 artifacts=1 artifacts_current=0 artifacts_stale=0 artifacts_unrecorded=1\n")
+        let unrecorded_json = unrecorded.render_json()
+        assert unrecorded_json.contains("\"artifacts\": [")
+        assert unrecorded_json.contains("\"artifacts_unrecorded\": 1")
+        assert (try std.json.Value.parse(unrecorded_json)).is_ok()
+
+        let _ = decided.accept(AcceptOptions {
+            note_id: "evidence",
+            root: root.clone(),
+            accepted_by: .Some("tester"),
+        })?
+        let _ = decided.record_artifacts(RecordOptions {
+            note_id: "evidence",
+            root: root.clone(),
+            recorded_by: .Some("tester"),
+        })?
+        let current = decided.check(CheckOptions { root: root.clone() })?
+        assert current.artifacts == 1
+        assert current.artifacts_current == 1
+        assert current.artifacts_stale == 0
+        assert current.artifacts_unrecorded == 0
+        assert current.statuses.get_cloned_str("evidence") == .Some(Status.Ok)
+        assert current.exit_code() == 0
+        match check_find_note(current.clone(), "evidence") {
+            .Some(note) => {
+                assert note.artifacts[0].result == ArtifactResult.Current
+                assert note.artifacts[0].detail is .None
+            },
+            .None => assert false,
+        }
+
+        std.sys.write_text(std.path.join(root, "evidence/imu.csv"), "ts,value\nchanged\n")?
+        let stale = decided.check(CheckOptions { root: root.clone() })?
+        assert stale.artifacts == 1
+        assert stale.artifacts_current == 0
+        assert stale.artifacts_stale == 1
+        assert stale.artifacts_unrecorded == 0
+        assert stale.statuses.get_cloned_str("evidence") == .Some(Status.Ok)
+        assert stale.exit_code() == 0
+        match check_find_note(stale.clone(), "evidence") {
+            .Some(note) => {
+                assert note.artifacts[0].result == ArtifactResult.Stale
+                match note.artifacts[0].detail {
+                    .Some(detail) => assert detail.contains("changed"),
+                    .None => assert false,
+                }
+            },
+            .None => assert false,
+        }
+        let stale_human = stale.render_human()
+        assert stale_human.contains("  artifact chart: STALE (artifact inputs changed")
+        let stale_json = stale.render_json()
+        assert stale_json.contains("\"result\": \"STALE\"")
+        assert stale_json.contains("\"artifacts_stale\": 1")
+
+        let custom = decided.check(CheckOptions {
+            root: root,
+            artifact_lock_file: "custom/artifact-locks.json".clone(),
+        })?
+        assert custom.artifacts_unrecorded == 1
+        assert custom.statuses.get_cloned_str("evidence") == .Some(Status.Ok)
     }
 }
 

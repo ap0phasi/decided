@@ -2,7 +2,8 @@
 
 A self-contained native desktop decision manager for `decided`, built on the
 Blood `ui` package. It mirrors the TUI: notes are listed on the left with status
-badges, the selected note's prose and check/proof results appear on the right.
+badges, and the selected note's prose, check/proof results, and artifact
+freshness appear on the right.
 
 ## Build and run
 
@@ -43,6 +44,10 @@ matching the TUI and CLI. Unknown options print an error and usage and exit 2.
 - `Reload` runs `decided.check` again with the current config, preserves the
   selection when possible, and updates the status message. `check` appends a
   ledger row per query, as usual.
+- The note detail shows an `Artifacts` section with freshness badges
+  (`CURRENT`/`STALE`/`UNRECORDED`) and detail lines (`artifact <name> ...`).
+  Artifact freshness is attention only and never changes note status or exit
+  codes.
 - `Accept` is an explicit button action for the selected note. It calls
   `decided.accept` with `accepted_by: "decided-ui"` — the core accept path is
   the only place that writes acceptance locks — then reloads and reports the
@@ -57,6 +62,6 @@ matching the TUI and CLI. Unknown options print an error and usage and exit 2.
 
 Sibling `main_tests.blood` covers argument parsing/defaults, `--help`/version
 detection, line splitting, selection clamping, temp-fixture loading, headless
-drawing/selection through `ui.Scene` and `ui.Window.headless`, accept/reload,
-and error/empty states. Tests never open a real window and never write to the
-worked example ledger.
+drawing/selection through `ui.Scene` and `ui.Window.headless`, artifact
+freshness display, accept/reload, and error/empty states. Tests never open a
+real window and never write to the worked example ledger.

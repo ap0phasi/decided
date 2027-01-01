@@ -5,7 +5,7 @@
 //! DuckDB sandbox, acceptance lock, proof lock, status, append-only ledger,
 //! source scanner, manifest, and Beads runner modules.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use decided::beads::BdCliAdapter;
@@ -13,11 +13,15 @@ use decided::db::QueryParams;
 use decided::manifest::{default_artifact_root, default_graph_path, default_manifest_path};
 use decided::status::BuildMode;
 
+pub mod artifact_record;
 pub mod artifacts;
 pub mod beads;
 pub mod check;
 pub mod prove;
 
+pub use artifact_record::{
+    execute_artifact_record, ArtifactRecordError, ArtifactRecordOptions, ArtifactRecordReport,
+};
 pub use artifacts::{
     execute_graph, execute_manifest, ArtifactError, ArtifactOptions, GraphReport, ManifestReport,
 };
@@ -25,9 +29,9 @@ pub use beads::{
     execute_beads_sync, issues_from_check_report, BeadsSyncError, BeadsSyncOptions, BeadsSyncReport,
 };
 pub use check::{
-    compute_current_locks, derive_lock_file, derive_proof_lock_file, detect_git_commit,
-    execute_accept, execute_check, AcceptOptions, AcceptReport, CheckError, CheckOptions,
-    CheckReport, NoteCheckReport, ProofReport, QueryReport,
+    compute_current_locks, derive_artifact_lock_file, derive_lock_file, derive_proof_lock_file,
+    detect_git_commit, execute_accept, execute_check, AcceptOptions, AcceptReport, ArtifactReport,
+    CheckError, CheckOptions, CheckReport, NoteCheckReport, ProofReport, QueryReport,
 };
 pub use prove::{
     execute_prove, proof_execution_root, ProofRunReport, ProveError, ProveOptions, ProveReport,
@@ -41,11 +45,12 @@ pub const USAGE: &str = "\
 wiki - Decided wiki checks and generated artifacts
 
 Usage:
-  wiki check [--json] [--draft|--release] [--wiki-dir <dir>] [--sources <path>] [--ledger <path>]
+  wiki check [--json] [--draft|--release] [--wiki-dir <dir>] [--sources <path>] [--ledger <path>] [--lock-file <path>] [--artifact-lock-file <path>]
   wiki graph [--output <path>] [--artifact-root <dir>] [--wiki-dir <dir>] [--scan <path>]... [--require-decided <id>]...
   wiki manifest [--output <path>] [--artifact-root <dir>] [--wiki-dir <dir>] [--scan <path>]... [--require-decided <id>]...
   wiki accept <id> [--json] [--wiki-dir <dir>] [--sources <path>] [--ledger <path>]
   wiki prove [--json] [--wiki-dir <dir>] [--ledger <path>] [--lock-file <path>] [check-name...]
+  wiki artifact record <note-id> [--name <name>] [--json] [--wiki-dir <dir>] [--root <dir>] [--ledger <path>] [--lock-file <path>] [--artifact-lock-file <path>] [--recorded-by <name>]
   wiki beads sync [--dry-run] [--json] [--wiki-dir <dir>] [--sources <path>] [--ledger <path>] [--bd <path>]
   wiki --help
 
@@ -67,6 +72,13 @@ acceptance lock file unless `--lock-file` overrides it. `wiki beads sync` dedupl
 work items by note ID and issue kind and never writes acceptance locks. The CLI
 also accepts an optional leading `wiki` token so `cargo run -p decided-cli --
 wiki check` and a direct `wiki check` both work.
+
+`wiki artifact record` hashes declared artifact blocks, full note content, and
+optional source paths without executing artifact commands. It writes
+`artifact-locks.json` beside the acceptance lock file unless
+`--artifact-lock-file` overrides it and appends rows to the DuckDB
+`decided_artifact_ledger` table. `wiki check` reports artifact freshness but
+never lets stale or unrecorded artifacts change decision status or exit code.
 ";
 
 /// Run the CLI with arguments excluding the executable name.
@@ -92,6 +104,7 @@ where
         "prove" => run_prove(rest),
         "graph" => run_graph(rest),
         "manifest" => run_manifest(rest),
+        "artifact" => run_artifact(rest),
         "beads" => run_beads(rest),
         other => usage_error(format!("unknown command `{other}`")),
     }
@@ -115,6 +128,8 @@ fn require_value(args: &[String], index: &mut usize, flag: &str) -> Result<Strin
 fn run_check(args: &[String]) -> ExitCode {
     let mut options = CheckOptions::default();
     let mut ledger_explicit = false;
+    let mut lock_file_explicit = false;
+    let mut artifact_lock_file_explicit = false;
     let mut mode_flag: Option<BuildMode> = None;
     let mut index = 0;
     while index < args.len() {
@@ -147,6 +162,22 @@ fn run_check(args: &[String]) -> ExitCode {
                 }
                 Err(code) => return code,
             },
+            "--lock-file" => match require_value(args, &mut index, "--lock-file") {
+                Ok(value) => {
+                    options.lock_file = PathBuf::from(value);
+                    lock_file_explicit = true;
+                }
+                Err(code) => return code,
+            },
+            "--artifact-lock-file" => {
+                match require_value(args, &mut index, "--artifact-lock-file") {
+                    Ok(value) => {
+                        options.artifact_lock_file = PathBuf::from(value);
+                        artifact_lock_file_explicit = true;
+                    }
+                    Err(code) => return code,
+                }
+            }
             "-h" | "--help" => {
                 print!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -158,9 +189,17 @@ fn run_check(args: &[String]) -> ExitCode {
     if let Some(mode) = mode_flag {
         options.mode = mode;
     }
-    if ledger_explicit {
+    if lock_file_explicit {
+        options.proof_lock_file = derive_proof_lock_file(&options.lock_file);
+        if !artifact_lock_file_explicit {
+            options.artifact_lock_file = derive_artifact_lock_file(&options.lock_file);
+        }
+    } else if ledger_explicit {
         options.lock_file = derive_lock_file(&options.ledger);
         options.proof_lock_file = derive_proof_lock_file(&options.lock_file);
+        if !artifact_lock_file_explicit {
+            options.artifact_lock_file = derive_artifact_lock_file(&options.lock_file);
+        }
     }
     // Resolve relative source declarations against the directory containing
     // sources.sql, which defaults to the current working directory.
@@ -414,6 +453,136 @@ fn parse_artifact_args(args: &[String], command: &str) -> Result<ArtifactParse, 
     }))
 }
 
+fn run_artifact(args: &[String]) -> ExitCode {
+    if args.is_empty() {
+        return usage_error("`wiki artifact` requires the `record` subcommand");
+    }
+    if args[0] != "record" {
+        return usage_error(format!("unknown artifact subcommand `{}`", args[0]));
+    }
+    run_artifact_record(&args[1..])
+}
+
+fn run_artifact_record(args: &[String]) -> ExitCode {
+    let mut wiki_dir = PathBuf::from("wiki");
+    let mut ledger = decided::ledger::default_ledger_path();
+    let mut ledger_explicit = false;
+    let mut lock_file: Option<PathBuf> = None;
+    let mut artifact_lock_file: Option<PathBuf> = None;
+    let mut root: Option<PathBuf> = None;
+    let mut artifact_name: Option<String> = None;
+    let mut recorded_by: Option<String> = None;
+    let mut json = false;
+    let mut note_id: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => json = true,
+            "--wiki-dir" => match require_value(args, &mut index, "--wiki-dir") {
+                Ok(value) => wiki_dir = PathBuf::from(value),
+                Err(code) => return code,
+            },
+            "--root" => match require_value(args, &mut index, "--root") {
+                Ok(value) => root = Some(PathBuf::from(value)),
+                Err(code) => return code,
+            },
+            "--ledger" => match require_value(args, &mut index, "--ledger") {
+                Ok(value) => {
+                    ledger = PathBuf::from(value);
+                    ledger_explicit = true;
+                }
+                Err(code) => return code,
+            },
+            "--lock-file" => match require_value(args, &mut index, "--lock-file") {
+                Ok(value) => lock_file = Some(PathBuf::from(value)),
+                Err(code) => return code,
+            },
+            "--artifact-lock-file" => {
+                match require_value(args, &mut index, "--artifact-lock-file") {
+                    Ok(value) => artifact_lock_file = Some(PathBuf::from(value)),
+                    Err(code) => return code,
+                }
+            }
+            "--name" => match require_value(args, &mut index, "--name") {
+                Ok(value) => artifact_name = Some(value),
+                Err(code) => return code,
+            },
+            "--recorded-by" => match require_value(args, &mut index, "--recorded-by") {
+                Ok(value) => recorded_by = Some(value),
+                Err(code) => return code,
+            },
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            other if other.starts_with('-') => {
+                return usage_error(format!("unknown artifact record option `{other}`"));
+            }
+            other => {
+                if note_id.is_some() {
+                    return usage_error("`wiki artifact record` takes exactly one note ID");
+                }
+                note_id = Some(other.to_string());
+            }
+        }
+        index += 1;
+    }
+    let Some(note_id) = note_id else {
+        return usage_error("`wiki artifact record` requires a note ID");
+    };
+    let lock_file = lock_file.unwrap_or_else(|| {
+        if ledger_explicit {
+            derive_lock_file(&ledger)
+        } else {
+            decided::lock::default_lock_path()
+        }
+    });
+    let artifact_lock_file =
+        artifact_lock_file.unwrap_or_else(|| derive_artifact_lock_file(&lock_file));
+    let root = root.unwrap_or_else(|| match wiki_dir.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() && parent != Path::new(".") => {
+            parent.to_path_buf()
+        }
+        _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    });
+    let options = ArtifactRecordOptions {
+        wiki_dir,
+        artifact_lock_file,
+        ledger,
+        root,
+        note_id,
+        artifact_name,
+        recorded_by,
+        json,
+        git_commit: None,
+        run_timestamp: None,
+        run_id: None,
+    };
+    match execute_artifact_record(&options) {
+        Ok(report) => {
+            let rendered = if json {
+                report.render_json().map_err(ArtifactRecordError::from)
+            } else {
+                Ok(report.render_human())
+            };
+            match rendered {
+                Ok(output) => {
+                    print!("{output}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("wiki artifact record: {error}");
+                    ExitCode::from(1)
+                }
+            }
+        }
+        Err(error) => {
+            eprintln!("wiki artifact record: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn run_graph(args: &[String]) -> ExitCode {
     let parsed = match parse_artifact_args(args, "graph") {
         Ok(ArtifactParse::Options(options)) => options,
@@ -517,6 +686,7 @@ fn run_beads(args: &[String]) -> ExitCode {
     if ledger_explicit {
         check.lock_file = derive_lock_file(&check.ledger);
         check.proof_lock_file = derive_proof_lock_file(&check.lock_file);
+        check.artifact_lock_file = derive_artifact_lock_file(&check.lock_file);
     }
     if let Some(parent) = check.sources.parent() {
         if !parent.as_os_str().is_empty() {

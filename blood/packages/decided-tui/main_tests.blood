@@ -221,6 +221,55 @@ test "missing wiki reports an error and draws an empty report" {
     }
 }
 
+test "renders artifact provenance in detail pane" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-tui-artifact")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all(std.path.join(root, "wiki"))?
+        std.sys.write_text(std.path.join(root, "sources.sql"), "")?
+        std.sys.write_text(
+            std.path.join(root, "wiki/charted.md"),
+            r#"# Charted
+
+```artifact name=chart
+command = python chart.py
+```
+"#,
+        )?
+        let config = AppConfig {
+            root: root.clone(),
+            wiki_dir: "wiki",
+            sources: "sources.sql",
+            scan_root: "",
+            lock_file: "",
+            ledger: "",
+            mode: decided.BuildMode.Draft,
+        }
+        let state = load_state(config.clone())
+        assert state.report.notes.len() == 1
+        assert state.report.notes[0].artifacts.len() == 1
+        assert state.report.notes[0].artifacts[0].name == "chart"
+        assert state.report.notes[0].artifacts[0].result == decided.ArtifactResult.Unrecorded
+
+        let app = tui.TestApp.new<Msg>(100u16, 30u16)
+        let _ = app.draw { mut v => draw(state, mut v) }
+        assert app.contains("artifact chart: UNRECORDED")
+
+        let _ = decided.record_artifacts(decided.RecordOptions {
+            note_id: "charted",
+            root: root,
+            wiki_dir: "wiki".clone(),
+            recorded_by: .Some("tui-test"),
+        })?
+        let recorded_state = load_state(config)
+        assert recorded_state.report.notes[0].artifacts[0].result == decided.ArtifactResult.Current
+        let recorded_app = tui.TestApp.new<Msg>(100u16, 30u16)
+        let _ = recorded_app.draw { mut v => draw(recorded_state, mut v) }
+        assert recorded_app.contains("artifact chart: CURRENT")
+    }
+}
+
 test "on_key quits on q and escape and ignores others" {
     let q = terminal.Event.Key { code: 'q', mods: 0u8, kind: terminal.KEY_PRESS }
     assert on_key(q) == tui.Action.Quit

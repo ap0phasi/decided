@@ -394,6 +394,43 @@ fn graph_manifest_artifact_exposes_proof_obligations_additively() {
 }
 
 #[test]
+fn graph_manifest_artifact_exposes_artifacts_additively() {
+    let root = TempRoot::new("artifact-blocks");
+    root.write(
+        "wiki/evidence.md",
+        "Evidence note.\n\n```artifact name=report\ncommand = cargo run -q -p gen -- report\nsources = src/lib.rs, docs/out.md\n```\n",
+    );
+    root.write("wiki/plain.md", "Plain note.\n");
+    root.write("src/lib.rs", "fn f() {}\n");
+
+    let wiki = Wiki::load_dir(root.path.join("wiki")).expect("wiki");
+    let graph = Graph::from_wiki(&wiki).expect("graph");
+    let scan = scan_sources(&root.path).expect("scan");
+    let artifact = GraphArtifact::from_graph(&graph, &scan);
+    let snapshot: Value =
+        serde_json::from_str(&artifact.render_json().expect("render")).expect("json");
+    let nodes = snapshot["nodes"].as_array().expect("nodes");
+    let evidence_node = nodes
+        .iter()
+        .find(|node| node["id"] == "evidence")
+        .expect("evidence node");
+    assert_eq!(
+        evidence_node["artifacts"],
+        json!([{
+            "name": "report",
+            "command": "cargo run -q -p gen -- report",
+            "sources": ["src/lib.rs", "docs/out.md"],
+            "line": 3
+        }])
+    );
+    let plain_node = nodes
+        .iter()
+        .find(|node| node["id"] == "plain")
+        .expect("plain node");
+    assert!(plain_node.get("artifacts").is_none());
+}
+
+#[test]
 fn scanner_extracts_admissible_ranges_and_rejects_duplicate_impls() {
     let root = TempRoot::new("admissible-scan");
     root.write(

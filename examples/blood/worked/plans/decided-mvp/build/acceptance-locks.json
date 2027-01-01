@@ -15,12 +15,24 @@
     },
     "contact_time": {
       "lock": {
-        "note_hash": "sha256:773ea31226b439b55dfbf9a1e08624eb8b322776e3d3623e23adf37897c158b7",
+        "note_hash": "sha256:9d2b51db8f55905a8a0d4da57db53ba436c12d05d7a5691fc591b6740613feb4",
         "value_hash": "sha256:26c9a96ce053a14dd88a71a4830c9cbed7e1fed7e3f3f8a0b0b6a58f3f0f02e6",
-        "dependency_hashes": {},
-        "hash": "sha256:198551167c7b073e57b3a81f81546f83438d282c541553b6380782e62ed656e4"
+        "dependency_hashes": {
+          "evidence_pilot_chart": "sha256:3e7cfdcb420ec27f675a399e1568d0c50b665819cec044c3325c8b9b9e30694b"
+        },
+        "hash": "sha256:1c060396b9303e5ad74a9ce6f56b745b9ef38e8e747c358fbd9cd9891670d111"
       },
-      "accepted_at": "2026-12-30T04:21:41Z",
+      "accepted_at": "2027-01-01T09:43:19Z",
+      "accepted_by": "worked-example"
+    },
+    "evidence_pilot_chart": {
+      "lock": {
+        "note_hash": "sha256:d72dd839ac704588bcabd675095db45eb1626b54096fa85e373fc438eb6e1cb2",
+        "value_hash": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "dependency_hashes": {},
+        "hash": "sha256:3e7cfdcb420ec27f675a399e1568d0c50b665819cec044c3325c8b9b9e30694b"
+      },
+      "accepted_at": "2027-01-01T09:43:16Z",
       "accepted_by": "worked-example"
     },
     "imu_cutoff": {
@@ -81,12 +93,12 @@
         "value_hash": "sha256:51bba3d0147d56e137679686f1795fb7b0774b14c0d126f688c46337a7e0ca76",
         "dependency_hashes": {
           "baffle_factor": "sha256:100d7bf09c9d0e1913edf740c56ea08a8ba2509ccb7c8f3ba54bd5ac26778d17",
-          "contact_time": "sha256:198551167c7b073e57b3a81f81546f83438d282c541553b6380782e62ed656e4",
+          "contact_time": "sha256:1c060396b9303e5ad74a9ce6f56b745b9ef38e8e747c358fbd9cd9891670d111",
           "peak_flow": "sha256:7ada5f7fa7622d304fd3ec32d4844f78b27105035bf5d06650c3040b61c2aa2e"
         },
-        "hash": "sha256:1b9a6b1339770b1b86e033f59e169fd3a0b38b14708b9dc9631ac19ba6c363b2"
+        "hash": "sha256:ec1bef9ea63d8d66d4f4849c87074f73b9c1baca10f64f6b2595487009790501"
       },
-      "accepted_at": "2026-12-30T04:21:44Z",
+      "accepted_at": "2027-01-01T09:43:23Z",
       "accepted_by": "worked-example"
     }
   }

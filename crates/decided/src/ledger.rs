@@ -26,6 +26,9 @@ pub const LEDGER_TABLE: &str = "decided_ledger";
 /// Name of the additive append-only proof ledger table.
 pub const PROOF_LEDGER_TABLE: &str = "decided_proof_ledger";
 
+/// Name of the additive append-only artifact ledger table.
+pub const ARTIFACT_LEDGER_TABLE: &str = "decided_artifact_ledger";
+
 /// Default ledger database file name under the artifact root.
 pub const DEFAULT_LEDGER_FILE_NAME: &str = "ledger.duckdb";
 
@@ -141,6 +144,33 @@ pub struct ProofLedgerRow {
     pub git_commit: String,
     /// Scheme-qualified input hash for the proof declaration and sources.
     pub input_hashes: String,
+}
+
+/// One append-only artifact recording row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactLedgerRow {
+    /// ISO-8601 UTC timestamp for the artifact recording run.
+    pub run_timestamp: String,
+    /// Unique identifier for the artifact recording run.
+    pub run_id: String,
+    /// Note ID declaring the artifact block.
+    pub note_id: String,
+    /// Artifact name from `artifact name=<name>`.
+    pub artifact_name: String,
+    /// Descriptive command text; never executed.
+    pub command: String,
+    /// Deterministic JSON array of declared source paths.
+    pub sources_json: String,
+    /// SHA-256 digest of the full note content at record time.
+    pub note_hash: String,
+    /// Deterministic JSON object of source hashes keyed by relative label.
+    pub source_hashes_json: String,
+    /// Scheme-qualified input hash for the artifact declaration and sources.
+    pub input_hash: String,
+    /// Identity of the recording command/person.
+    pub recorded_by: String,
+    /// Current git commit at record time (or `unknown`).
+    pub git_commit: String,
 }
 
 /// Errors produced by ledger persistence.
@@ -383,6 +413,91 @@ impl Ledger {
         self.read_proof_rows().map(|rows| rows.len())
     }
 
+    /// Ensure the additive append-only artifact ledger table exists.
+    pub fn ensure_artifact_schema(&self) -> Result<(), LedgerError> {
+        self.ensure_table(CREATE_ARTIFACT_TABLE_SQL)
+    }
+
+    /// Append a single artifact row to `decided_artifact_ledger`.
+    pub fn append_artifact_row(&self, row: &ArtifactLedgerRow) -> Result<(), LedgerError> {
+        self.append_artifact_rows(std::slice::from_ref(row))
+    }
+
+    /// Append all artifact rows atomically to the additive artifact ledger
+    /// table.
+    ///
+    /// This method only ever issues `INSERT` statements and leaves the
+    /// existing ledger tables/schemas untouched.
+    pub fn append_artifact_rows(&self, rows: &[ArtifactLedgerRow]) -> Result<(), LedgerError> {
+        self.ensure_artifact_schema()?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        self.with_transaction(|conn| {
+            for row in rows {
+                conn.execute(
+                    INSERT_ARTIFACT_SQL,
+                    params![
+                        row.run_timestamp,
+                        row.run_id,
+                        row.note_id,
+                        row.artifact_name,
+                        row.command,
+                        row.sources_json,
+                        row.note_hash,
+                        row.source_hashes_json,
+                        row.input_hash,
+                        row.recorded_by,
+                        row.git_commit,
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Read every artifact ledger row in deterministic order.
+    ///
+    /// A missing ledger returns an empty vector.
+    pub fn read_artifact_rows(&self) -> Result<Vec<ArtifactLedgerRow>, LedgerError> {
+        let mut rows = self.read_table(SELECT_ARTIFACT_SQL, |row| {
+            Ok(ArtifactLedgerRow {
+                run_timestamp: row.get(0)?,
+                run_id: row.get(1)?,
+                note_id: row.get(2)?,
+                artifact_name: row.get(3)?,
+                command: row.get(4)?,
+                sources_json: row.get(5)?,
+                note_hash: row.get(6)?,
+                source_hashes_json: row.get(7)?,
+                input_hash: row.get(8)?,
+                recorded_by: row.get(9)?,
+                git_commit: row.get(10)?,
+            })
+        })?;
+        rows.sort_by(|left, right| {
+            (
+                &left.run_timestamp,
+                &left.run_id,
+                &left.note_id,
+                &left.artifact_name,
+            )
+                .cmp(&(
+                    &right.run_timestamp,
+                    &right.run_id,
+                    &right.note_id,
+                    &right.artifact_name,
+                ))
+        });
+        Ok(rows)
+    }
+
+    /// Return the number of artifact ledger rows, or zero when it does not
+    /// exist.
+    pub fn artifact_row_count(&self) -> Result<usize, LedgerError> {
+        self.read_artifact_rows().map(|rows| rows.len())
+    }
+
     /// Create the ledger parent directory and ensure one table schema exists.
     ///
     /// `decided_ledger` and `decided_proof_ledger` share these mechanics while
@@ -525,6 +640,51 @@ SELECT
     git_commit,
     input_hashes
 FROM decided_proof_ledger;";
+
+const CREATE_ARTIFACT_TABLE_SQL: &str = "\
+CREATE TABLE IF NOT EXISTS decided_artifact_ledger (
+    run_timestamp VARCHAR NOT NULL,
+    run_id VARCHAR NOT NULL,
+    note_id VARCHAR NOT NULL,
+    artifact_name VARCHAR NOT NULL,
+    command VARCHAR NOT NULL,
+    sources_json VARCHAR NOT NULL,
+    note_hash VARCHAR NOT NULL,
+    source_hashes_json VARCHAR NOT NULL,
+    input_hash VARCHAR NOT NULL,
+    recorded_by VARCHAR NOT NULL,
+    git_commit VARCHAR NOT NULL
+);";
+
+const INSERT_ARTIFACT_SQL: &str = "\
+INSERT INTO decided_artifact_ledger (
+    run_timestamp,
+    run_id,
+    note_id,
+    artifact_name,
+    command,
+    sources_json,
+    note_hash,
+    source_hashes_json,
+    input_hash,
+    recorded_by,
+    git_commit
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);";
+
+const SELECT_ARTIFACT_SQL: &str = "\
+SELECT
+    run_timestamp,
+    run_id,
+    note_id,
+    artifact_name,
+    command,
+    sources_json,
+    note_hash,
+    source_hashes_json,
+    input_hash,
+    recorded_by,
+    git_commit
+FROM decided_artifact_ledger;";
 
 /// Compute a deterministic data snapshot identifier over `sources.sql` and the
 /// local files it declares.
