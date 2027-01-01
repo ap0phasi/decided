@@ -12,6 +12,18 @@ priv fn tui_write_signature(root: str, notes: Vec<str>) -> () needs { std.sys.Fs
     }
 }
 
+priv fn tui_test_config(root: str) -> AppConfig {
+    AppConfig {
+        root: root.clone(),
+        wiki_dir: "wiki",
+        sources: "sources.sql",
+        scan_root: "",
+        lock_file: "",
+        ledger: "",
+        mode: decided.BuildMode.Draft,
+    }
+}
+
 test "normalizes and parses options with worked-example defaults" {
     let normalized = normalize_args(["--root=examples/blood/worked", "--release"])
     assert normalized.len() == 3
@@ -166,8 +178,15 @@ test "accept action writes the lock and reloads status" {
         let action = update(mut state, Msg.Accept)
         assert action == tui.Action.Redraw
         assert state.message.starts_with("accepted only sha256:")
+        assert state.message_kind == tui.kit.ToastKind.Ok
         assert state.report.notes[0].status == decided.Status.Ok
         assert std.sys.Fs.exists(lock_path.clone())?
+
+        let app = tui.TestApp.new<Msg>(100u16, 30u16)
+        let _ = app.draw { mut v => draw(state, mut v) }
+        assert app.contains("accepted only sha256:")
+        assert app.contains("OK 1")
+        assert std.text.contains(app.row(2u64), "accepted")
 
         let lock_file = decided.load_lock_file(lock_path)?
         match decided.LockFile.record(lock_file, "only") {
@@ -180,6 +199,18 @@ test "accept action writes the lock and reloads status" {
         let reloaded = update(mut state, Msg.Reload)
         assert reloaded == tui.Action.Redraw
         assert state.message == "reloaded"
+        assert state.message_kind == tui.kit.ToastKind.Info
+        assert state.report.notes[0].status == decided.Status.Ok
+
+        let a_key = terminal.Event.Key { code: 'a', mods: 0u8, kind: terminal.KEY_PRESS }
+        assert on_key(mut state, a_key) == tui.Action.Redraw
+        assert state.message.starts_with("accepted only sha256:")
+        assert state.message_kind == tui.kit.ToastKind.Ok
+
+        let r_key = terminal.Event.Key { code: 'r', mods: 0u8, kind: terminal.KEY_PRESS }
+        assert on_key(mut state, r_key) == tui.Action.Redraw
+        assert state.message == "reloaded"
+        assert state.message_kind == tui.kit.ToastKind.Info
         assert state.report.notes[0].status == decided.Status.Ok
 
         let quit = update(mut state, Msg.Quit)
@@ -203,6 +234,7 @@ test "missing wiki reports an error and draws an empty report" {
         }
         let state = load_state(config)
         assert state.message.starts_with("check error:")
+        assert state.message_kind == tui.kit.ToastKind.Danger
         assert state.report.notes.len() == 0
         assert state.wiki.len() == 0
 
@@ -218,6 +250,20 @@ test "missing wiki reports an error and draws an empty report" {
         let accepted = update(mut state, Msg.Accept)
         assert accepted == tui.Action.Redraw
         assert state.message == "no note selected"
+        assert state.message_kind == tui.kit.ToastKind.Warn
+
+        let down = terminal.Event.Key { code: terminal.KEY_DOWN, mods: 0u8, kind: terminal.KEY_PRESS }
+        let end_key = terminal.Event.Key { code: terminal.KEY_END, mods: 0u8, kind: terminal.KEY_PRESS }
+        let j_key = terminal.Event.Key { code: 'j', mods: 0u8, kind: terminal.KEY_PRESS }
+        let pgdn = terminal.Event.Key { code: terminal.KEY_PAGE_DOWN, mods: 0u8, kind: terminal.KEY_PRESS }
+        assert on_key(mut state, down) == tui.Action.Redraw
+        assert state.selected == 0
+        assert on_key(mut state, end_key) == tui.Action.Redraw
+        assert state.selected == 0
+        assert on_key(mut state, j_key) == tui.Action.Redraw
+        assert state.selected == 0
+        assert on_key(mut state, pgdn) == tui.Action.Redraw
+        assert state.selected == 0
     }
 }
 
@@ -271,10 +317,172 @@ command = python chart.py
 }
 
 test "on_key quits on q and escape and ignores others" {
-    let q = terminal.Event.Key { code: 'q', mods: 0u8, kind: terminal.KEY_PRESS }
-    assert on_key(q) == tui.Action.Quit
-    let esc = terminal.Event.Key { code: terminal.KEY_ESCAPE, mods: 0u8, kind: terminal.KEY_PRESS }
-    assert on_key(esc) == tui.Action.Quit
-    let other = terminal.Event.Key { code: 'x', mods: 0u8, kind: terminal.KEY_PRESS }
-    assert on_key(other) == tui.Action.None
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-tui-keys")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let names: Vec<str> = ["only"]
+        tui_write_signature(root.clone(), names)?
+        let state = load_state(tui_test_config(root))
+        let q = terminal.Event.Key { code: 'q', mods: 0u8, kind: terminal.KEY_PRESS }
+        assert on_key(mut state, q) == tui.Action.Quit
+        let esc = terminal.Event.Key { code: terminal.KEY_ESCAPE, mods: 0u8, kind: terminal.KEY_PRESS }
+        assert on_key(mut state, esc) == tui.Action.Quit
+        let other = terminal.Event.Key { code: 'x', mods: 0u8, kind: terminal.KEY_PRESS }
+        assert on_key(mut state, other) == tui.Action.None
+    }
+}
+
+test "keyboard navigation moves selection across many notes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-tui-nav")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let names = Vec.with_capacity<str>(25u64)
+        for i in 0..25u64 {
+            names.push("note_${i}")
+        }
+        tui_write_signature(root.clone(), names)?
+        let state = load_state(tui_test_config(root))
+        assert state.report.notes.len() == 25
+        assert state.selected == 0
+
+        let up = terminal.Event.Key { code: terminal.KEY_UP, mods: 0u8, kind: terminal.KEY_PRESS }
+        let down = terminal.Event.Key { code: terminal.KEY_DOWN, mods: 0u8, kind: terminal.KEY_PRESS }
+        let home_key = terminal.Event.Key { code: terminal.KEY_HOME, mods: 0u8, kind: terminal.KEY_PRESS }
+        let end_key = terminal.Event.Key { code: terminal.KEY_END, mods: 0u8, kind: terminal.KEY_PRESS }
+        let pgup = terminal.Event.Key { code: terminal.KEY_PAGE_UP, mods: 0u8, kind: terminal.KEY_PRESS }
+        let pgdn = terminal.Event.Key { code: terminal.KEY_PAGE_DOWN, mods: 0u8, kind: terminal.KEY_PRESS }
+        let j_key = terminal.Event.Key { code: 'j', mods: 0u8, kind: terminal.KEY_PRESS }
+        let k_key = terminal.Event.Key { code: 'k', mods: 0u8, kind: terminal.KEY_PRESS }
+
+        assert on_key(mut state, up) == tui.Action.Redraw
+        assert state.selected == 0
+        assert on_key(mut state, down) == tui.Action.Redraw
+        assert state.selected == 1
+        assert on_key(mut state, down) == tui.Action.Redraw
+        assert state.selected == 2
+        assert on_key(mut state, k_key) == tui.Action.Redraw
+        assert state.selected == 1
+        assert on_key(mut state, j_key) == tui.Action.Redraw
+        assert state.selected == 2
+        assert on_key(mut state, pgdn) == tui.Action.Redraw
+        assert state.selected == 12
+        assert on_key(mut state, pgdn) == tui.Action.Redraw
+        assert state.selected == 22
+        assert on_key(mut state, pgdn) == tui.Action.Redraw
+        assert state.selected == 24
+        assert on_key(mut state, down) == tui.Action.Redraw
+        assert state.selected == 24
+        assert on_key(mut state, j_key) == tui.Action.Redraw
+        assert state.selected == 24
+        assert on_key(mut state, pgup) == tui.Action.Redraw
+        assert state.selected == 14
+        assert on_key(mut state, home_key) == tui.Action.Redraw
+        assert state.selected == 0
+        assert on_key(mut state, up) == tui.Action.Redraw
+        assert state.selected == 0
+        assert on_key(mut state, k_key) == tui.Action.Redraw
+        assert state.selected == 0
+        assert on_key(mut state, pgup) == tui.Action.Redraw
+        assert state.selected == 0
+        assert on_key(mut state, end_key) == tui.Action.Redraw
+        assert state.selected == 24
+    }
+}
+
+test "default config resolves worked example ancestor from nested cwd" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-tui-default-root")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo = std.r#test.TempDir.path(tmp)
+        let nested = std.path.join(repo.clone(), "blood")
+        std.sys.Fs.make_dir_all(std.path.join(repo.clone(), "examples/blood/worked/wiki"))?
+        std.sys.Fs.make_dir_all(nested.clone())?
+
+        let config = AppConfig {
+            root: ".",
+            wiki_dir: "examples/blood/worked/wiki",
+            sources: "examples/blood/worked/sources.sql",
+            scan_root: "examples/blood/worked",
+            lock_file: "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json",
+            ledger: "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl",
+            mode: decided.BuildMode.Draft,
+        }
+        let resolved = resolve_default_config_from(config.clone(), nested.clone())
+        assert resolved.root == repo
+        assert resolved.wiki_dir == "examples/blood/worked/wiki"
+        assert resolved.sources == "examples/blood/worked/sources.sql"
+        assert resolved.scan_root == "examples/blood/worked"
+        assert resolved.lock_file == "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json"
+        assert resolved.ledger == "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl"
+        assert std.sys.Fs.exists(std.path.join(resolved.root.clone(), resolved.wiki_dir.clone()))?
+
+        let at_root = resolve_default_config_from(config, repo.clone())
+        assert at_root.root == "."
+        assert at_root.wiki_dir == "examples/blood/worked/wiki"
+    }
+}
+
+test "default config falls back to standard layout ancestor" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-tui-standard-root")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo = std.r#test.TempDir.path(tmp)
+        let nested = std.path.join(std.path.join(repo.clone(), "blood"), "packages")
+        std.sys.Fs.make_dir_all(std.path.join(repo.clone(), "wiki"))?
+        std.sys.write_text(std.path.join(repo.clone(), "sources.sql"), "")?
+        std.sys.Fs.make_dir_all(nested.clone())?
+
+        let config = AppConfig {
+            root: ".",
+            wiki_dir: "examples/blood/worked/wiki",
+            sources: "examples/blood/worked/sources.sql",
+            scan_root: "examples/blood/worked",
+            lock_file: "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json",
+            ledger: "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl",
+            mode: decided.BuildMode.Draft,
+        }
+        let resolved = resolve_default_config_from(config.clone(), nested.clone())
+        assert resolved.root == repo
+        assert resolved.wiki_dir == "wiki"
+        assert resolved.sources == "sources.sql"
+        assert resolved.scan_root == ""
+        assert resolved.lock_file == ""
+        assert resolved.ledger == ""
+
+        let at_root = resolve_default_config_from(config, repo.clone())
+        assert at_root.root == "."
+        assert at_root.wiki_dir == "wiki"
+    }
+}
+
+test "load_state uses resolved worked example config from nested root" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-tui-default-load")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo = std.r#test.TempDir.path(tmp)
+        let wiki = std.path.join(repo.clone(), "examples/blood/worked/wiki")
+        let nested = std.path.join(repo.clone(), "blood")
+        std.sys.Fs.make_dir_all(wiki.clone())?
+        std.sys.Fs.make_dir_all(nested.clone())?
+        std.sys.write_text(std.path.join(wiki, "only.md"), "# Only\n\nOnly prose body.\n")?
+
+        let config = AppConfig {
+            root: ".",
+            wiki_dir: "examples/blood/worked/wiki",
+            sources: "examples/blood/worked/sources.sql",
+            scan_root: "examples/blood/worked",
+            lock_file: "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json",
+            ledger: "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl",
+            mode: decided.BuildMode.Draft,
+        }
+        let resolved = resolve_default_config_from(config, nested)
+        assert resolved.root == repo
+        let state = load_state(resolved)
+        assert state.message.len() == 0
+        assert state.config.root == repo
+        assert state.report.notes.len() == 1
+        assert state.report.notes[0].note_id == "only"
+    }
 }

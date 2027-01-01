@@ -57,12 +57,13 @@ Options:
   --help, -h            show this help and exit
   --version, -V         print the version and exit
 
-With no overrides the UI opens the Blood worked example under
-examples/blood/worked. When --root is given, unspecified path options default
-to the standard layout relative to that root (wiki, sources.sql, the root scan
-tree, and the core lock/ledger defaults). Accepting a note is always an
-explicit action and goes through decided.accept (the only path that writes
-acceptance locks).
+With no overrides the UI searches upward from the current directory for the
+Blood worked example under examples/blood/worked, then for a standard layout
+containing wiki and sources.sql. Explicit path options or --root skip that
+search. When --root is given, unspecified path options default to the standard
+layout relative to that root (wiki, sources.sql, the root scan tree, and the
+core lock/ledger defaults). Accepting a note is always an explicit action and
+goes through decided.accept (the only path that writes acceptance locks).
 "#
 }
 
@@ -261,6 +262,58 @@ pub fn status_counts(notes: Vec<decided.NoteReport>) -> (u64, u64, u64, u64, u64
     (ok, fail, suspect, unaccepted, provisional)
 }
 
+priv fn default_worked_config(config: AppConfig) -> bool {
+    config.root == "."
+        && config.wiki_dir == "examples/blood/worked/wiki"
+        && config.sources == "examples/blood/worked/sources.sql"
+        && config.scan_root == "examples/blood/worked"
+        && config.lock_file == "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json"
+        && config.ledger == "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl"
+}
+
+pub fn resolve_default_config_from(config: AppConfig, start: str) -> AppConfig needs { std.sys.Fs } {
+    if !default_worked_config(config.clone()) {
+        return config.clone()
+    }
+    let example_markers: Vec<str> = ["examples/blood/worked/wiki"]
+    match decided.find_ancestor_root(start.clone(), example_markers) {
+        .Some(found) => {
+            let resolved = config.clone()
+            resolved.root = if found == start { ".".clone() } else { found.clone() }
+            return resolved
+        },
+        .None => {},
+    }
+    let standard_markers: Vec<str> = ["wiki", "sources.sql"]
+    match decided.find_ancestor_root(start.clone(), standard_markers) {
+        .Some(found) => {
+            let root = if found == start { ".".clone() } else { found.clone() }
+            return AppConfig {
+                root,
+                wiki_dir: "wiki".clone(),
+                sources: "sources.sql".clone(),
+                scan_root: "".clone(),
+                lock_file: "".clone(),
+                ledger: "".clone(),
+                mode: config.mode,
+            }
+        },
+        .None => {},
+    }
+    config.clone()
+}
+
+pub fn resolve_default_config(config: AppConfig) -> AppConfig needs { std.sys.Fs } {
+    if !default_worked_config(config.clone()) {
+        return config.clone()
+    }
+    let start = match try { std.path.resolve(".")? } {
+        .Ok(found) => found,
+        .Err(_) => ".".clone(),
+    }
+    resolve_default_config_from(config, start)
+}
+
 priv fn config_resolve(root: str, path: str) -> str {
     if std.path.is_abs(path) {
         return path.clone()
@@ -310,22 +363,23 @@ priv fn empty_report(config: AppConfig) -> decided.CheckReport {
 }
 
 pub fn load_state(config: AppConfig) -> UiState needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let resolved = resolve_default_config(config)
     let message = ""
     let options = decided.CheckOptions {
-        wiki_dir: config.wiki_dir.clone(),
-        sources: config.sources.clone(),
-        ledger: config.ledger.clone(),
-        lock_file: config.lock_file.clone(),
-        root: config.root.clone(),
-        scan_root: config.scan_root.clone(),
-        mode: config.mode,
+        wiki_dir: resolved.wiki_dir.clone(),
+        sources: resolved.sources.clone(),
+        ledger: resolved.ledger.clone(),
+        lock_file: resolved.lock_file.clone(),
+        root: resolved.root.clone(),
+        scan_root: resolved.scan_root.clone(),
+        mode: resolved.mode,
         as_of: .None,
     }
     let report = match try { decided.check(options)? } {
         .Ok(found) => found,
         .Err(e) => {
             message = "check error: ${decided.Error.describe(e)}"
-            empty_report(config)
+            empty_report(resolved.clone())
         },
     }
     let wiki_dir = report.wiki_dir.clone()
@@ -339,7 +393,7 @@ pub fn load_state(config: AppConfig) -> UiState needs { std.sys.Fs, std.sys.Cloc
         },
     }
     UiState {
-        config: config.clone(),
+        config: resolved.clone(),
         report,
         wiki,
         selected: 0u64,

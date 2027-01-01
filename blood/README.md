@@ -59,10 +59,12 @@ blood build decided_ui.main -o decided-ui.exe
 `blood pkg lock` refreshes the lock file after manifest changes. `blood check`
 type-checks the workspace and `blood test` runs the package tests. The CLI
 supports `check`, `accept`, `artifact record`, `manifest`, and `graph` with
-`--draft`/`--release`, `--json`, and `--root`-relative path options. The TUI and
-UI open `examples/blood/worked` by default, show artifact freshness lines or
-badges (attention only, never changing status or exit code), and expose explicit
-Reload, Accept, and Quit actions; accept always goes through `decided.accept`.
+`--draft`/`--release`, `--json`, and `--root`-relative path options. With the
+default path options, the TUI and UI search upward from the current directory
+for `examples/blood/worked` (falling back to a standard `wiki/` + `sources.sql`
+layout), show artifact freshness lines or badges (attention only, never changing
+status or exit code), and expose explicit Reload, Accept, and Quit actions;
+accept always goes through `decided.accept`.
 Artifact provenance is read-only during checks and is written only by
 `decided artifact record` (`artifact-locks.json` and `artifact-ledger.jsonl`).
 

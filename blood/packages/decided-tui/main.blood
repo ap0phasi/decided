@@ -29,7 +29,10 @@ pub struct State {
     pub wiki: decided.Wiki,
     pub selected: u64,
     pub message: str,
+    pub message_kind: tui.kit.ToastKind,
 }
+
+priv const PAGE_STEP: u64 = 10u64
 
 pub fn usage() -> str {
     r#"decided-tui - self-contained terminal UI for decided wikis
@@ -54,18 +57,24 @@ Options:
   --help, -h            show this help and exit
 
 Keys:
+  Up / k, Down / j      previous / next note
+  Home / End            first / last note
+  PageUp / PageDown     move selection by 10 notes
   Tab / Shift-Tab       move focus between actions and notes
   Enter / Space         activate the focused action or select the focused note
   Mouse                 click actions or notes
+  r                     reload (rerun check)
+  a                     accept the selected note
   q / Esc               quit
   Ctrl-C                quit
 
-With no overrides the TUI opens the Blood worked example under
-examples/blood/worked. When --root is given, unspecified path options default
-to the standard layout relative to that root (wiki, sources.sql, the root scan
-tree, and the core lock/ledger defaults). Accepting a note is always an
-explicit press and goes through decided.accept (the only path that writes
-acceptance locks).
+With no overrides the TUI searches upward from the current directory for the
+Blood worked example under examples/blood/worked, then for a standard layout
+containing wiki and sources.sql. Explicit path options or --root skip that
+search. When --root is given, unspecified path options default to the standard
+layout relative to that root (wiki, sources.sql, the root scan tree, and the
+core lock/ledger defaults). Accepting a note is always an explicit press and
+goes through decided.accept (the only path that writes acceptance locks).
 "#
 }
 
@@ -207,6 +216,58 @@ pub fn parse_args(raw: Vec<str>) -> Result<CliAction, str> {
     }))
 }
 
+priv fn default_worked_config(config: AppConfig) -> bool {
+    config.root == "."
+        && config.wiki_dir == "examples/blood/worked/wiki"
+        && config.sources == "examples/blood/worked/sources.sql"
+        && config.scan_root == "examples/blood/worked"
+        && config.lock_file == "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json"
+        && config.ledger == "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl"
+}
+
+pub fn resolve_default_config_from(config: AppConfig, start: str) -> AppConfig needs { std.sys.Fs } {
+    if !default_worked_config(config.clone()) {
+        return config.clone()
+    }
+    let example_markers: Vec<str> = ["examples/blood/worked/wiki"]
+    match decided.find_ancestor_root(start.clone(), example_markers) {
+        .Some(found) => {
+            let resolved = config.clone()
+            resolved.root = if found == start { ".".clone() } else { found.clone() }
+            return resolved
+        },
+        .None => {},
+    }
+    let standard_markers: Vec<str> = ["wiki", "sources.sql"]
+    match decided.find_ancestor_root(start.clone(), standard_markers) {
+        .Some(found) => {
+            let root = if found == start { ".".clone() } else { found.clone() }
+            return AppConfig {
+                root,
+                wiki_dir: "wiki".clone(),
+                sources: "sources.sql".clone(),
+                scan_root: "".clone(),
+                lock_file: "".clone(),
+                ledger: "".clone(),
+                mode: config.mode,
+            }
+        },
+        .None => {},
+    }
+    config.clone()
+}
+
+pub fn resolve_default_config(config: AppConfig) -> AppConfig needs { std.sys.Fs } {
+    if !default_worked_config(config.clone()) {
+        return config.clone()
+    }
+    let start = match try { std.path.resolve(".")? } {
+        .Ok(found) => found,
+        .Err(_) => ".".clone(),
+    }
+    resolve_default_config_from(config, start)
+}
+
 priv fn config_resolve(root: str, path: str) -> str {
     if std.path.is_abs(path) {
         return path.clone()
@@ -256,22 +317,25 @@ priv fn empty_report(config: AppConfig) -> decided.CheckReport {
 }
 
 pub fn load_state(config: AppConfig) -> State needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let resolved = resolve_default_config(config)
     let message = ""
+    let message_kind = tui.kit.ToastKind.Info
     let options = decided.CheckOptions {
-        wiki_dir: config.wiki_dir.clone(),
-        sources: config.sources.clone(),
-        ledger: config.ledger.clone(),
-        lock_file: config.lock_file.clone(),
-        root: config.root.clone(),
-        scan_root: config.scan_root.clone(),
-        mode: config.mode,
+        wiki_dir: resolved.wiki_dir.clone(),
+        sources: resolved.sources.clone(),
+        ledger: resolved.ledger.clone(),
+        lock_file: resolved.lock_file.clone(),
+        root: resolved.root.clone(),
+        scan_root: resolved.scan_root.clone(),
+        mode: resolved.mode,
         as_of: .None,
     }
     let report = match try { decided.check(options)? } {
         .Ok(found) => found,
         .Err(e) => {
             message = "check error: ${decided.Error.describe(e)}"
-            empty_report(config)
+            message_kind = tui.kit.ToastKind.Danger
+            empty_report(resolved.clone())
         },
     }
     let wiki_dir = report.wiki_dir.clone()
@@ -280,36 +344,52 @@ pub fn load_state(config: AppConfig) -> State needs { std.sys.Fs, std.sys.Clock,
         .Err(e) => {
             if message.len() == 0 {
                 message = "wiki error: ${decided.Error.describe(e)}"
+                message_kind = tui.kit.ToastKind.Danger
             }
             decided.Wiki.new()
         },
     }
     State {
-        config: config.clone(),
+        config: resolved.clone(),
         report,
         wiki,
         selected: 0u64,
         message,
+        message_kind,
     }
+}
+
+priv fn clamp_selected(notes_len: u64, index: u64) -> u64 {
+    if notes_len == 0u64 {
+        0u64
+    } else if index >= notes_len {
+        notes_len - 1u64
+    } else {
+        index
+    }
+}
+
+priv fn select_note(mut state: State, index: u64) -> tui.Action {
+    state.selected = clamp_selected(state.report.notes.len(), index)
+    tui.Action.Redraw
 }
 
 priv fn refresh_state(
     mut state: State,
     keep_selected: u64,
     message: str,
+    kind: tui.kit.ToastKind,
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
     let fresh = load_state(state.config.clone())
-    let max_sel = if fresh.report.notes.len() == 0 {
-        0u64
-    } else {
-        fresh.report.notes.len() - 1u64
-    }
-    let selected = if keep_selected > max_sel { max_sel } else { keep_selected }
+    let selected = clamp_selected(fresh.report.notes.len(), keep_selected)
     let fresh_message = fresh.message.clone()
+    let fresh_kind = fresh.message_kind
+    let had_fresh_message = fresh_message.len() > 0
     state.report = fresh.report
     state.wiki = fresh.wiki
     state.selected = selected
-    state.message = if fresh_message.len() > 0 { fresh_message } else { message.clone() }
+    state.message = if had_fresh_message { fresh_message } else { message.clone() }
+    state.message_kind = if had_fresh_message { fresh_kind } else { kind }
 }
 
 pub fn update(
@@ -317,26 +397,17 @@ pub fn update(
     move msg: Msg,
 ) -> tui.Action needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
     match move msg {
-        .Select(index) => {
-            let n = state.report.notes.len()
-            if n == 0 {
-                state.selected = 0u64
-            } else if index >= n {
-                state.selected = n - 1u64
-            } else {
-                state.selected = index
-            }
-            tui.Action.Redraw
-        },
+        .Select(index) => select_note(mut state, index),
         .Reload => {
             let keep = state.selected
-            refresh_state(mut state, keep, "reloaded")
+            refresh_state(mut state, keep, "reloaded", tui.kit.ToastKind.Info)
             tui.Action.Redraw
         },
         .Accept => {
             let n = state.report.notes.len()
             if n == 0 || state.selected >= n {
                 state.message = "no note selected"
+                state.message_kind = tui.kit.ToastKind.Warn
                 return tui.Action.Redraw
             }
             let note_id = state.report.notes[state.selected].note_id.clone()
@@ -353,6 +424,7 @@ pub fn update(
                 .Ok(found) => found,
                 .Err(e) => {
                     state.message = "accept error: ${decided.Error.describe(e)}"
+                    state.message_kind = tui.kit.ToastKind.Danger
                     return tui.Action.Redraw
                 },
             }
@@ -364,21 +436,56 @@ pub fn update(
                 hash.clone()
             }
             let done = "accepted ${note_id} $prefix"
-            refresh_state(mut state, keep, done)
+            refresh_state(mut state, keep, done, tui.kit.ToastKind.Ok)
             tui.Action.Redraw
         },
         .Quit => tui.Action.Quit,
     }
 }
 
-pub fn on_key(ev: terminal.Event) -> tui.Action {
+pub fn on_key(
+    mut state: State,
+    ev: terminal.Event,
+) -> tui.Action needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
     if tui.matches_chord(tui.chord('q', 0), ev)
         || tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), ev)
     {
-        tui.Action.Quit
-    } else {
-        tui.Action.None
+        return tui.Action.Quit
     }
+    if tui.matches_chord(tui.chord('r', 0), ev) {
+        return update(mut state, Msg.Reload)
+    }
+    if tui.matches_chord(tui.chord('a', 0), ev) {
+        return update(mut state, Msg.Accept)
+    }
+    let n = state.report.notes.len()
+    let sel = state.selected
+    if tui.matches_chord(tui.chord(terminal.KEY_UP, 0), ev)
+        || tui.matches_chord(tui.chord('k', 0), ev)
+    {
+        let target = if sel > 0u64 { sel - 1u64 } else { 0u64 }
+        return select_note(mut state, target)
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_DOWN, 0), ev)
+        || tui.matches_chord(tui.chord('j', 0), ev)
+    {
+        return select_note(mut state, sel + 1u64)
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_HOME, 0), ev) {
+        return select_note(mut state, 0u64)
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_END, 0), ev) {
+        let target = if n > 0u64 { n - 1u64 } else { 0u64 }
+        return select_note(mut state, target)
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_PAGE_UP, 0), ev) {
+        let target = if sel >= PAGE_STEP { sel - PAGE_STEP } else { 0u64 }
+        return select_note(mut state, target)
+    }
+    if tui.matches_chord(tui.chord(terminal.KEY_PAGE_DOWN, 0), ev) {
+        return select_note(mut state, sel + PAGE_STEP)
+    }
+    tui.Action.None
 }
 
 priv fn status_ink(status: decided.Status, th: tui.Theme) -> tui.InkPen {
@@ -733,8 +840,19 @@ priv fn draw_detail(state: State, th: tui.Theme, mut v: tui.View<Msg>) {
     }
 }
 
+priv fn message_pen(kind: tui.kit.ToastKind, th: tui.Theme) -> tui.InkPen {
+    match kind {
+        .Info => th.link,
+        .Ok => th.ok,
+        .Warn => th.warn,
+        .Danger => th.danger,
+    }
+}
+
 priv fn draw_footer(state: State, th: tui.Theme, mut v: tui.View<Msg>) {
-    let left = if state.message.len() > 0 { state.message.clone() } else { "ready" }
+    let has_message = state.message.len() > 0
+    let left = if has_message { state.message.clone() } else { "ready" }
+    let left_pen = if has_message { message_pen(state.message_kind, th) } else { th.text }
     let right = if state.report.run_timestamp.len() > 0 {
         "run ${state.report.run_timestamp}"
     } else {
@@ -750,8 +868,8 @@ priv fn draw_footer(state: State, th: tui.Theme, mut v: tui.View<Msg>) {
     ) { v =>
         v.text_untrusted(
             left,
-            foreground: th.text.foreground,
-            attributes: th.text.attributes,
+            foreground: left_pen.foreground,
+            attributes: left_pen.attributes,
             bold: true,
             width: .Fill,
             cut: .Middle,
@@ -760,7 +878,10 @@ priv fn draw_footer(state: State, th: tui.Theme, mut v: tui.View<Msg>) {
     }
     let hints: Vec<tui.kit.KeyHint> = [
         tui.kit.KeyHint { key: "Tab", label: "focus" },
+        tui.kit.KeyHint { key: "j/k", label: "prev / next" },
         tui.kit.KeyHint { key: "Enter", label: "select / activate" },
+        tui.kit.KeyHint { key: "r", label: "reload" },
+        tui.kit.KeyHint { key: "a", label: "accept" },
         tui.kit.KeyHint { key: "q", label: "quit" },
     ]
     tui.kit.key_hints(mut v, "hints", hints)
@@ -771,6 +892,9 @@ pub fn draw(state: State, mut v: tui.View<Msg>) {
     v.col_keyed("root", width: .Fill, height: .Fill, background: th.base) { v =>
         draw_header(state, th, mut v)
         draw_summary(state, th, mut v)
+        if state.message.len() > 0 {
+            tui.kit.toast(mut v, "feedback", state.message_kind, state.message.clone())
+        }
         v.row_keyed("main", width: .Fill, height: .Fill, gap: 1) { v =>
             draw_notes(state, th, mut v)
             draw_detail(state, th, mut v)
@@ -825,7 +949,7 @@ priv fn tui_run(
         inbox,
         { mut s, mut v => draw(s, mut v) },
         { mut s, move msg => update(mut s, msg) },
-        { _, ev, _ => on_key(ev) },
+        { mut s, ev, _ => on_key(mut s, ev) },
     )
     if status == 0 { 0 } else { 1 }
 }

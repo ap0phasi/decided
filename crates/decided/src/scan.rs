@@ -242,6 +242,23 @@ where
     I: IntoIterator<Item = P>,
     P: AsRef<Path>,
 {
+    scan_roots_with_wiki(roots, None)
+}
+
+/// Recursively scan Rust `.rs` files under a list of roots, keeping the nested
+/// example that owns `wiki_dir` visible to the scan.
+///
+/// Nested example directories containing their own `wiki/` are skipped unless
+/// explicitly listed in `roots` or `wiki_dir` points inside that wiki; pass
+/// `None` for ordinary root scans.
+pub fn scan_roots_with_wiki<I, P>(
+    roots: I,
+    wiki_dir: Option<&Path>,
+) -> Result<SourceScan, ScanError>
+where
+    I: IntoIterator<Item = P>,
+    P: AsRef<Path>,
+{
     let roots: Vec<PathBuf> = roots
         .into_iter()
         .map(|root| root.as_ref().to_path_buf())
@@ -250,6 +267,8 @@ where
         .iter()
         .map(|root| root.canonicalize().unwrap_or_else(|_| root.clone()))
         .collect();
+    let active_wiki =
+        wiki_dir.map(|wiki| wiki.canonicalize().unwrap_or_else(|_| wiki.to_path_buf()));
     let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
     for root in &roots {
         let metadata = fs::metadata(root).map_err(|err| ScanError::Io {
@@ -265,7 +284,13 @@ where
                 files.push((root.clone(), display));
             }
         } else if metadata.is_dir() {
-            collect_rust_files(root, root, &explicit_roots, &mut files)?;
+            collect_rust_files(
+                root,
+                root,
+                &explicit_roots,
+                active_wiki.as_deref(),
+                &mut files,
+            )?;
         }
     }
     files.sort_by(|left, right| left.1.cmp(&right.1));
@@ -322,6 +347,7 @@ fn collect_rust_files(
     root: &Path,
     dir: &Path,
     explicit_roots: &BTreeSet<PathBuf>,
+    active_wiki: Option<&Path>,
     files: &mut Vec<(PathBuf, PathBuf)>,
 ) -> Result<(), ScanError> {
     let mut entries: Vec<fs::DirEntry> = fs::read_dir(dir)
@@ -352,13 +378,18 @@ fn collect_rust_files(
             if should_skip_dir(&name, &relative) {
                 continue;
             }
-            if path.join("wiki").is_dir() {
+            let nested_wiki = path.join("wiki");
+            if nested_wiki.is_dir() {
                 let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-                if !explicit_roots.contains(&canonical) {
+                let candidate_wiki = nested_wiki
+                    .canonicalize()
+                    .unwrap_or_else(|_| nested_wiki.clone());
+                let is_active = active_wiki.is_some_and(|wiki| candidate_wiki == wiki);
+                if !explicit_roots.contains(&canonical) && !is_active {
                     continue;
                 }
             }
-            collect_rust_files(root, &path, explicit_roots, files)?;
+            collect_rust_files(root, &path, explicit_roots, active_wiki, files)?;
         } else if file_type.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("rs")
         {
             files.push((path, relative));

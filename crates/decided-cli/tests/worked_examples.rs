@@ -150,7 +150,7 @@ fn accept_notes(root: &Path, ledger: &Path, note_ids: &[&str]) {
 #[test]
 fn worked_example_notes_and_repo_cli_smoke_match_spec() {
     let root = workspace_root();
-    let wiki_dir = root.join("wiki");
+    let wiki_dir = root.join("examples/worked/wiki");
 
     // Directly pin the worked note syntax and SPEC check/links.
     let wiki = Wiki::load_dir(&wiki_dir).expect("load worked wiki notes");
@@ -182,7 +182,7 @@ fn worked_example_notes_and_repo_cli_smoke_match_spec() {
 
     let temp = TempDir::new("repo-smoke");
     let wiki_arg = wiki_dir.to_str().unwrap();
-    let sources_arg = root.join("sources.sql");
+    let sources_arg = root.join("examples/worked/sources.sql");
     let sources_arg = sources_arg.to_str().unwrap();
 
     let draft_ledger = temp.path().join("draft-ledger.duckdb");
@@ -273,7 +273,7 @@ fn worked_examples_generate_expected_graph_and_manifest() {
         &[
             "graph",
             "--wiki-dir",
-            root.join("wiki").to_str().unwrap(),
+            root.join("examples/worked/wiki").to_str().unwrap(),
             "--scan",
             root.to_str().unwrap(),
             "--output",
@@ -358,7 +358,7 @@ fn worked_examples_generate_expected_graph_and_manifest() {
         &[
             "manifest",
             "--wiki-dir",
-            root.join("wiki").to_str().unwrap(),
+            root.join("examples/worked/wiki").to_str().unwrap(),
             "--scan",
             root.to_str().unwrap(),
             "--output",

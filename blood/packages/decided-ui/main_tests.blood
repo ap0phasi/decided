@@ -306,3 +306,99 @@ test "missing wiki reports an error and handles empty state" {
         assert state.message == "no note selected"
     }
 }
+
+test "default config resolves worked example ancestor from nested cwd" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-ui-default-root")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo = std.r#test.TempDir.path(tmp)
+        let nested = std.path.join(repo.clone(), "blood")
+        std.sys.Fs.make_dir_all(std.path.join(repo.clone(), "examples/blood/worked/wiki"))?
+        std.sys.Fs.make_dir_all(nested.clone())?
+
+        let config = AppConfig {
+            root: ".",
+            wiki_dir: "examples/blood/worked/wiki",
+            sources: "examples/blood/worked/sources.sql",
+            scan_root: "examples/blood/worked",
+            lock_file: "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json",
+            ledger: "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl",
+            mode: decided.BuildMode.Draft,
+        }
+        let resolved = resolve_default_config_from(config.clone(), nested.clone())
+        assert resolved.root == repo
+        assert resolved.wiki_dir == "examples/blood/worked/wiki"
+        assert resolved.sources == "examples/blood/worked/sources.sql"
+        assert resolved.scan_root == "examples/blood/worked"
+        assert resolved.lock_file == "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json"
+        assert resolved.ledger == "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl"
+        assert std.sys.Fs.exists(std.path.join(resolved.root.clone(), resolved.wiki_dir.clone()))?
+
+        let at_root = resolve_default_config_from(config, repo.clone())
+        assert at_root.root == "."
+        assert at_root.wiki_dir == "examples/blood/worked/wiki"
+    }
+}
+
+test "default config falls back to standard layout ancestor" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-ui-standard-root")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo = std.r#test.TempDir.path(tmp)
+        let nested = std.path.join(std.path.join(repo.clone(), "blood"), "packages")
+        std.sys.Fs.make_dir_all(std.path.join(repo.clone(), "wiki"))?
+        std.sys.write_text(std.path.join(repo.clone(), "sources.sql"), "")?
+        std.sys.Fs.make_dir_all(nested.clone())?
+
+        let config = AppConfig {
+            root: ".",
+            wiki_dir: "examples/blood/worked/wiki",
+            sources: "examples/blood/worked/sources.sql",
+            scan_root: "examples/blood/worked",
+            lock_file: "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json",
+            ledger: "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl",
+            mode: decided.BuildMode.Draft,
+        }
+        let resolved = resolve_default_config_from(config.clone(), nested.clone())
+        assert resolved.root == repo
+        assert resolved.wiki_dir == "wiki"
+        assert resolved.sources == "sources.sql"
+        assert resolved.scan_root == ""
+        assert resolved.lock_file == ""
+        assert resolved.ledger == ""
+
+        let at_root = resolve_default_config_from(config, repo.clone())
+        assert at_root.root == "."
+        assert at_root.wiki_dir == "wiki"
+    }
+}
+
+test "load_state uses resolved worked example config from nested root" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-ui-default-load")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo = std.r#test.TempDir.path(tmp)
+        let wiki = std.path.join(repo.clone(), "examples/blood/worked/wiki")
+        let nested = std.path.join(repo.clone(), "blood")
+        std.sys.Fs.make_dir_all(wiki.clone())?
+        std.sys.Fs.make_dir_all(nested.clone())?
+        std.sys.write_text(std.path.join(wiki, "only.md"), "# Only\n\nOnly prose body.\n")?
+
+        let config = AppConfig {
+            root: ".",
+            wiki_dir: "examples/blood/worked/wiki",
+            sources: "examples/blood/worked/sources.sql",
+            scan_root: "examples/blood/worked",
+            lock_file: "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json",
+            ledger: "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl",
+            mode: decided.BuildMode.Draft,
+        }
+        let resolved = resolve_default_config_from(config, nested)
+        assert resolved.root == repo
+        let state = load_state(resolved)
+        assert state.message.len() == 0
+        assert state.config.root == repo
+        assert state.report.notes.len() == 1
+        assert state.report.notes[0].note_id == "only"
+    }
+}

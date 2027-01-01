@@ -93,7 +93,8 @@ command = cargo run -q -p microgrid-proofs -- dispatch_never_sheds_critical
 Proc-macro note resolution must work for nested examples built from the repo
 root as well as from the example directory. Resolution order: `DECIDED_WIKI_DIR`
 if set, else the nearest `wiki/` directory walking up from `CARGO_MANIFEST_DIR`,
-else cwd-based `wiki/`. `examples/worked` must still resolve the root `wiki/`.
+else cwd-based `wiki/`. `examples/worked` resolves its own
+`examples/worked/wiki/` (nearest `wiki/` walking up from its manifest).
 Add a test for a nested example resolving its own wiki.
 
 ## Part B — `examples/microgrid/` worked example
@@ -228,7 +229,7 @@ expression text; SQL checks must not depend on substituting derived values).
 | REQ-003 | `wiki prove` runs commands, appends proof ledger rows, and writes/refreshes `proof-locks.json`. |
 | REQ-004 | `wiki check` reports PASS/FAIL/STALE/MISSING without executing commands, maps non-PASS proofs to note FAIL and exits 1, and propagates `SUSPECT`. |
 | REQ-005 | `wiki beads sync` creates deduplicated `failed-proof` items for non-PASS proofs and never accepts decisions. |
-| REQ-006 | Nested example wiki resolution works from repo root and example dir; existing root wiki and `examples/worked` still pass. |
+| REQ-006 | Nested example wiki resolution works from repo root and example dir; existing `examples/worked` and `examples/microgrid` examples pass. |
 | REQ-007 | Microgrid controller exposes pure `dispatch`, range-typed units, config from `Decided<T>`, and deterministic behavior. |
 | REQ-008 | All five invariants are proved by `microgrid-proofs` over full admissible ranges via threshold/timer abstraction, with counterexample witnesses and negative tests. |
 | REQ-009 | Simulator produces deterministic seed-42 evidence CSVs for load/solar/outage/temperature; scenarios exist for spike, long outage, heatwave, pilot-ready. |

@@ -199,11 +199,13 @@ a shared conformance suite.
 Rust executes SQL with DuckDB; Blood executes SQL with SQLite through
 `sql.sqlite` and `bsqlite`. The note syntax is shared, but the query language is
 not. DuckDB-only functions such as `median` and `quantile_cont`, and DuckDB
-`INTERVAL` arithmetic in root wiki notes, are unavailable to Blood. The Blood
-worked example uses a SQLite-compatible subset (`SELECT 1 ... LIMIT 1`,
-`BETWEEN`, simple aggregates), while root `wiki/` remains DuckDB. Blood supports
-a narrow `$as_of` rewrite (`::TIMESTAMP` and `- INTERVAL N DAY`/`HOUR`/`MINUTE`
-become SQLite `datetime(?, ...)`), and its `sources.sql` loader supports
+`INTERVAL` arithmetic in the Rust worked example's wiki notes
+(`examples/worked/wiki`), are unavailable to Blood. The Blood worked example
+uses a SQLite-compatible subset (`SELECT 1 ... LIMIT 1`, `BETWEEN`, simple
+aggregates), while the Rust worked example (`examples/worked/wiki`) remains
+DuckDB. Blood supports a narrow `$as_of` rewrite (`::TIMESTAMP` and
+`- INTERVAL N DAY`/`HOUR`/`MINUTE` become SQLite `datetime(?, ...)`), and its
+`sources.sql` loader supports
 `read_csv_auto`, `read_csv` with header/columns, and `SELECT ... WHERE FALSE`
 empty views, but that is a loader subset, not DuckDB compatibility.
 

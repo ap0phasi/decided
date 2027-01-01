@@ -1,6 +1,6 @@
 # Decided values with checkable wiki notes
 
-*Draft, 28 December 2026. Rust and Blood implementations live in this monorepo (`crates/` and `blood/`).*
+*Draft, 28 December 2026. Rust and Blood implementations live in this monorepo (`crates/` and `blood/`), with worked examples under `examples/worked/`, `examples/blood/worked/`, and `examples/microgrid/`.*
 
 ## The idea
 
@@ -18,7 +18,9 @@ The feel to aim for: a plain wiki and ordinary Rust, with very little schema. A 
 ## Implementations
 
 This specification is language-neutral. The monorepo contains two
-implementations of it: Rust under `crates/` and Blood under `blood/`.
+implementations of it: Rust under `crates/` and Blood under `blood/`, with
+self-contained worked examples under `examples/worked/` (Rust),
+`examples/blood/worked/` (Blood), and `examples/microgrid/`.
 Binding-specific differences are documented in [`docs/blood.md`](docs/blood.md):
 Blood call sites are pure functions (`decided.decided`, `decided.open`,
 `decided.derive`) checked by `decided check` rather than inline macros, SQL uses

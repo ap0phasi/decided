@@ -30,7 +30,8 @@ differences.
   `artifact record`, `manifest`, `graph`).
 - `blood/packages/decided-tui/` — Blood terminal UI built on `tui`.
 - `blood/packages/decided-ui/` — Blood native desktop UI built on `ui`.
-- `wiki/` — worked example notes; `examples/worked/` — matching Rust call sites.
+- `examples/worked/` — self-contained Rust worked example: `Cargo.toml`,
+  `src/lib.rs` call sites, `wiki/`, `evidence/`, and `sources.sql`.
 - `examples/blood/worked/` — Blood worked example with its own wiki (including
   `evidence_pilot_chart.md` and `analysis/pilot_chart.py`), SQLite
   `sources.sql`, evidence, generated artifacts, and `artifact-locks.json` /
@@ -43,12 +44,17 @@ differences.
 
 ## Commands
 
-Run from the repository root unless noted.
+Workspace gates run from the repository root:
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --offline -- -D warnings
 cargo test --workspace --offline
+```
+
+Worked Rust example (run from `examples/worked`):
+
+```bash
 cargo run -p decided-cli -- wiki check --draft
 cargo run -p decided-cli -- wiki check --release
 cargo run -p decided-cli -- wiki prove
@@ -56,8 +62,14 @@ cargo run -p decided-cli -- wiki artifact record <note-id>
 cargo run -p decided-cli -- wiki beads sync --dry-run
 ```
 
-`wiki check` and `decided check` also accept `--artifact-lock-file <path>` to
-override the default `artifact-locks.json` beside the acceptance lock file.
+The CLI defaults are still `wiki` and `sources.sql` for any project/example
+directory. From the repository root, pass `--wiki-dir examples/worked/wiki
+--sources examples/worked/sources.sql` instead (and put `--ledger`,
+`--lock-file`, or `--artifact-root` under
+`examples/worked/plans/decided-mvp/build/` to keep generated files in the
+example). `wiki check` and `decided check` also accept
+`--artifact-lock-file <path>` to override the default `artifact-locks.json`
+beside the acceptance lock file.
 
 Microgrid example (run from `examples/microgrid`):
 
@@ -109,8 +121,16 @@ blood build decided_ui.main -o decided-ui.exe
   is not ported.
 - Blood paths resolve relative to `--root` (default `.`). The CLI defaults to
   `wiki`, `sources.sql`, the root scan tree, and
-  `plans/decided-mvp/build/`; the TUI/UI default to `examples/blood/worked` and
-  switch to the standard root-relative layout when `--root` is given.
+  `plans/decided-mvp/build/`; the TUI/UI default to `examples/blood/worked` by
+  searching upward from the current directory for `examples/blood/worked/wiki`
+  (else `wiki` + `sources.sql`) at load time, skip that resolution for explicit
+  path options or `--root`, and switch to the standard root-relative layout when
+  `--root` is given. In the TUI, `Up`/`k` and `Down`/`j` move the selection,
+  `Home`/`End` jump to the first/last note, `PageUp`/`PageDown` move by 10
+  notes, `r` reloads, `a` accepts the selected note, and `q`/`Esc` quit;
+  Accept, reload, warnings, and errors show in a colored toast row and colored
+  footer feedback (`.Ok` on accept, `.Danger` on errors, `.Warn` when no note
+  is selected, `.Info` on reload).
 - Only `wiki accept` (Rust) and `decided accept` (Blood) write acceptance locks;
   TUI/UI Accept is always an explicit user action and calls `decided.accept`.
 - Artifact blocks use `artifact name=<name>` with required `command =
@@ -147,7 +167,8 @@ blood build decided_ui.main -o decided-ui.exe
   Never hand-edit `acceptance-locks.json`, `proof-locks.json`, or ledger
   databases, including
   `examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json` and
-  `ledger.jsonl`; regenerate them through the CLI/accept path.
+  `ledger.jsonl`, or anything under `examples/worked/plans/decided-mvp/build/`;
+  regenerate them through the CLI/accept path.
 - Only `wiki artifact record` (Rust) and `decided artifact record` (Blood) write
   artifact locks and artifact provenance history. Never hand-edit
   `artifact-locks.json`, `artifact-ledger.jsonl`, or the DuckDB

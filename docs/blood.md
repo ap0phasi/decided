@@ -21,12 +21,13 @@ From the repository root:
 - `blood/packages/decided-ui/` — native desktop UI built on `ui`.
 - `examples/blood/worked/` — worked example with wiki, SQLite `sources.sql`,
   evidence, an evidence note with artifact provenance, and generated artifacts.
+- `examples/worked/` — self-contained Rust worked example with `Cargo.toml`,
+  `src/lib.rs` call sites, `wiki/`, `evidence/`, and `sources.sql`.
 - `docs/philosophy.md`, `docs/blood.md`, `blood/README.md` — documentation.
 
-The Rust workspace (`crates/`), root `wiki/`, `examples/worked/`,
-`examples/microgrid/`, and `tests/fixtures/` remain the Rust side. Run Blood
-commands from the repository root; pass arguments after `--` with
-`blood run <entry> -- <args>`.
+The Rust side also includes `crates/`, `examples/worked/`,
+`examples/microgrid/`, and `tests/fixtures/`. Run Blood commands from the
+repository root; pass arguments after `--` with `blood run <entry> -- <args>`.
 
 ## Blood workspace and external packages
 
@@ -133,18 +134,29 @@ blood build decided_tui.main -o target/decided-tui.exe
 
 Options are `--root <dir>`, `--wiki-dir <dir>`, `--sources <path>`,
 `--scan <dir>`, `--lock-file <path>`, `--ledger <path>`, `--release`/`--draft`,
-and `--help`/`-h`. Defaults point at `examples/blood/worked`; with `--root` and
-no path override, paths use the standard root-relative layout. The header shows
+and `--help`/`-h`. With the default path options, load time searches upward
+from the current directory for an ancestor containing `examples/blood/worked/wiki`
+(or an ancestor with `wiki/` and `sources.sql` for the standard layout); explicit
+path options or `--root` skip that resolution, and with `--root` and no path
+override, paths use the standard root-relative layout. The header shows
 mode, root, counts, and `Reload`, `Accept`, `Quit`; the left panel lists
 `STATUS id` rows and the right shows the selected note's prose, links, SQL
 results, proof freshness, and artifact freshness (`artifact <name>: CURRENT`,
 `STALE`, or `UNRECORDED`, with detail). Artifact lines are attention only and do
-not change the note's status or exit code. `Tab`/`Shift-Tab`, `Enter`/`Space`,
-mouse clicks, `q`, `Esc`, and `Ctrl-C` work. `Reload` reruns `decided.check`
-(appending ledger rows) and preserves selection; `Accept` is an explicit press
-calling `decided.accept` with `accepted_by: "decided-tui"` then reloads. The
-TUI never writes locks directly. Tests are headless via `tui.TestApp<Msg>` with
-temp fixtures.
+not change the note's status or exit code. Key handling is stateful: `Up`/`k`
+and `Down`/`j` move the selection to the previous/next note, `Home`/`End` jump
+to the first/last note, and `PageUp`/`PageDown` move by 10 notes, with the
+selection clamped to the available notes. `Tab`/`Shift-Tab`, `Enter`/`Space`,
+and mouse clicks also work for focus, selection, and actions. `r` reloads, `a`
+accepts the selected note, and `q`/`Esc` quit (`Ctrl-C` also quits through the
+runtime). `Reload` reruns `decided.check` (appending ledger rows) and preserves
+selection; `Accept` is an explicit press calling `decided.accept` with
+`accepted_by: "decided-tui"` then reloads, reports `accepted <id> sha256:...`,
+and updates the selected note's status. Feedback appears in a colored
+`tui.kit.toast` row between the summary and main panels and in the colored
+footer status along with key hints: `.Ok` on accept, `.Danger` on errors,
+`.Warn` when no note is selected, and `.Info` on reload. The TUI never writes
+locks directly. Tests are headless via `tui.TestApp<Msg>` with temp fixtures.
 
 ### `decided-ui`
 
@@ -155,7 +167,9 @@ blood build decided_ui.main -o decided-ui.exe
 ```
 
 A native 960x640 dark-window desktop UI with the TUI's option set plus
-`--version`/`-V`, opening `examples/blood/worked` by default. The note detail
+`--version`/`-V`, using the same upward search from the current directory for
+`examples/blood/worked` by default (or the standard `wiki/` + `sources.sql`
+layout). The note detail
 shows an `Artifacts` section with freshness badges (`CURRENT`/`STALE`/
 `UNRECORDED`) and detail lines; artifact freshness is attention only and does
 not alter status or exit code. `Reload` runs
@@ -231,7 +245,7 @@ metadata (`name`, `command`, `sources`, `line`).
 | Area | Rust | Blood |
 | --- | --- | --- |
 | Call sites | `decided!`/`open!`/`derive!` macros fail the build on a missing note. | Pure functions `decided.decided`/`decided.open`/`decided.derive`; `decided check`/source scan/TUI/UI enforce note existence at check time. |
-| Source scanning | `syn` over Rust sources; skips hidden dirs, `target`, `worktrees`, `plans`, `vendor`, `dist`, `node_modules`, `tests/fixtures`. | Lexical `.blood` scanner; skips hidden dirs, `target`, `worktrees`, `plans`, `vendor`, `node_modules`, `dist`, `out`, top-level `blood/` relative to the scan root, symlinks, and `*_tests.blood`. |
+| Source scanning | `syn` over Rust sources; skips hidden dirs, `target`, `worktrees`, `plans`, `vendor`, `dist`, `node_modules`, symlinks, `tests/fixtures`, and nested example dirs with their own `wiki/` unless that wiki is active or explicitly scanned. | Lexical `.blood` scanner; skips hidden dirs, `target`, `worktrees`, `plans`, `vendor`, `node_modules`, `dist`, `out`, top-level `blood/` relative to the scan root, symlinks, and `*_tests.blood`. |
 | SQL engine | DuckDB with locked configuration; supports `median`, `quantile_cont`, `INTERVAL`. | SQLite (`sql.sqlite`/`bsqlite`) in memory. `$as_of` supports `::TIMESTAMP` and `- INTERVAL N DAY`/`HOUR`/`MINUTE` rewrites; DuckDB-only functions are unavailable. |
 | `sources.sql` | Single `CREATE VIEW` statements run by DuckDB; external access limited to declared paths. | Loader supports `read_csv_auto('<path>')`, `read_csv` with `header`/`columns`, `SELECT ... WHERE FALSE` empty views, and other `CREATE VIEW` statements through SQLite; CSV types are inferred or mapped. |
 | SQL validation | Single read-only statement; forbidden keywords checked after `WITH`; external-access functions rejected. | Single read-only statement; forbidden keywords checked across the whole statement; external-access function calls rejected, but DuckDB replacement scans such as `FROM 'file.csv'` are not yet rejected. |
@@ -280,9 +294,10 @@ and proof and artifact freshness are read-only; `std.tasks` is the expected
 parallel vehicle. Artifact provenance stored by `decided artifact record` is
 read-only during `decided check`: commands are never executed, no output bytes
 or hashes are stored or checked, and artifact freshness is attention only (no
-status or exit-code impact). SQLite lacks root `wiki/` DuckDB functions; the
-`sources.sql` loader is small; proof commands and Beads are not ported;
-admissible enforcement and `git_commit` detection are follow-ups.
+status or exit-code impact). SQLite lacks the DuckDB functions used by the
+Rust worked example (`examples/worked/wiki`); the `sources.sql` loader is
+small; proof commands and Beads are not ported; admissible enforcement and
+`git_commit` detection are follow-ups.
 
 ## Troubleshooting and notes
 
@@ -290,8 +305,10 @@ admissible enforcement and `git_commit` detection are follow-ups.
   manifest, and first if package resolution fails.
 - `--root` defaults to `.`; the CLI defaults to `wiki`, `sources.sql`, a root
   scan, and `plans/decided-mvp/build/{ledger.jsonl,acceptance-locks.json}`. The
-  TUI/UI default to `examples/blood/worked` but use the standard root-relative
-  layout when `--root` is given and path options are omitted.
+  TUI/UI default to the worked example but search upward from the current
+  directory for `examples/blood/worked/wiki` (or `wiki` + `sources.sql`) at load
+  time; explicit path options or `--root` skip that resolution, and with
+  `--root`/omitted path options they use the standard root-relative layout.
 - Arguments follow `--` (`blood run decided_cli.main -- --help`); the binary
   name is not in `std.os.args()`. The Blood toolchain is experimental on
   Windows, so hosts, FFI-backed terminal/UI packages, and `.exe` suffixes

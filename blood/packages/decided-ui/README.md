@@ -17,8 +17,11 @@ blood build decided_ui.main -o decided-ui.exe
 ./decided-ui.exe
 ```
 
-With no arguments the app opens the Blood worked example under
-`examples/blood/worked` (draft mode). The UI is 960x640 and uses the dark theme.
+With no arguments the app searches upward from the current directory for the
+Blood worked example under `examples/blood/worked` and opens it (draft mode),
+so it works from the repository root or any subdirectory. If no worked example
+ancestor is found, it falls back to an ancestor containing `wiki/` and
+`sources.sql`. The UI is 960x640 and uses the dark theme.
 
 ## Options
 
@@ -34,10 +37,15 @@ With no arguments the app opens the Blood worked example under
 | `--help`, `-h` | | Print usage and exit 0 without opening a window. |
 | `--version`, `-V` | | Print the version and exit 0 without opening a window. |
 
-`--flag=value` is accepted as well as `--flag value`. When `--root` is given and
-path options are omitted, paths default to the standard root-relative layout
-(`wiki`, `sources.sql`, the root scan tree, and the core lock/ledger defaults),
-matching the TUI and CLI. Unknown options print an error and usage and exit 2.
+`--flag=value` is accepted as well as `--flag value`. With the exact default
+config, load time resolves the current directory and searches upward for an
+ancestor containing `examples/blood/worked/wiki`, using that ancestor as the
+root while keeping the example-relative paths (or an ancestor with `wiki/` and
+`sources.sql`, using the standard layout). Explicit path options or `--root`
+skip that resolution. When `--root` is given and path options are omitted,
+paths default to the standard root-relative layout (`wiki`, `sources.sql`, the
+root scan tree, and the core lock/ledger defaults), matching the TUI and CLI.
+Unknown options print an error and usage and exit 2.
 
 ## Behavior
 
@@ -61,7 +69,8 @@ matching the TUI and CLI. Unknown options print an error and usage and exit 2.
 ## Tests
 
 Sibling `main_tests.blood` covers argument parsing/defaults, `--help`/version
-detection, line splitting, selection clamping, temp-fixture loading, headless
-drawing/selection through `ui.Scene` and `ui.Window.headless`, artifact
-freshness display, accept/reload, and error/empty states. Tests never open a
-real window and never write to the worked example ledger.
+detection, default-path resolution from nested directories, line splitting,
+selection clamping, temp-fixture loading, headless drawing/selection through
+`ui.Scene` and `ui.Window.headless`, artifact freshness display, accept/reload,
+and error/empty states. Tests never open a real window and never write to the
+worked example ledger.

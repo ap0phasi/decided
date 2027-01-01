@@ -14,13 +14,14 @@ explicitly.
 The authoritative product specification is [`SPEC.md`](SPEC.md). This
 repository is a monorepo with two implementations of that specification: the
 original Rust workspace under `crates/` and a Blood workspace under `blood/`.
-They share the note grammar and status/lock contract, as well as the
-repository's `wiki/`, `evidence/`, and `sources.sql` layout, though the SQL
-dialect differs (Rust uses DuckDB; Blood uses SQLite; see
-[`docs/blood.md`](docs/blood.md)). The Rust MVP lives under `crates/`, with
-worked example notes in `wiki/`, sample evidence in `evidence/`, compiled
-example call sites in `examples/worked/`, and a self-contained nested example
-under `examples/microgrid/`.
+They share the note grammar and status/lock contract, as well as a self-contained
+example layout where each example carries its own `wiki/`, `evidence/`, and
+`sources.sql`, though the SQL dialect differs (Rust uses DuckDB; Blood uses
+SQLite; see [`docs/blood.md`](docs/blood.md)). The Rust MVP lives under
+`crates/`, with a self-contained Rust worked example under `examples/worked/`
+(`Cargo.toml`, `src/lib.rs`, `wiki/`, `evidence/`, and `sources.sql`), a
+matching Blood worked example under `examples/blood/worked/`, and a
+self-contained nested example under `examples/microgrid/`.
 
 **New here?** Follow the [quickstart](docs/quickstart.md): it starts from a
 small real Rust program with hard-coded judgment calls, adds Decided step by
@@ -45,6 +46,10 @@ step, runs the checks, and demonstrates failure and change propagation.
 - `blood/packages/decided-tui/` — self-contained terminal UI built on `tui`.
 - `blood/packages/decided-ui/` — self-contained native desktop UI built on `ui`.
 - `blood/README.md` — Blood workspace overview.
+- `examples/worked/` — self-contained Rust worked example: `Cargo.toml`,
+  `src/lib.rs` call sites, `wiki/` notes for the IMU pipeline and tank planning,
+  `evidence/imu.csv`, and `sources.sql` DuckDB views (run its commands from
+  this directory; see [`examples/worked/README.md`](examples/worked/README.md)).
 - `examples/blood/worked/` — Blood worked example with call sites, wiki notes,
   evidence note/artifact provenance and chart script, SQLite `sources.sql`,
   evidence, and generated artifacts (including `artifact-locks.json` and
@@ -54,12 +59,8 @@ step, runs the checks, and demonstrates failure and change propagation.
 - `docs/philosophy.md` — review of the approach, tensions, and open questions.
 - `docs/blood.md` — Blood implementation and port guide.
 - `docs/quickstart.md` — self-contained walkthrough on a small Rust project.
-- `wiki/` — worked example notes for the IMU pipeline and tank planning.
-- `examples/worked/` — compiled Rust call sites that exercise the worked notes.
 - `examples/microgrid/` — nested microgrid example with range-typed controller,
   proof harnesses, evidence, SQL checks, proof locks, and propagation drills.
-- `evidence/` — sample data declared by `sources.sql`.
-- `sources.sql` — external read-only DuckDB views available to wiki SQL blocks.
 - `tests/fixtures/` — end-to-end fixtures for the planning status propagation
   and open-decision examples.
 
@@ -106,9 +107,16 @@ Blood path that writes `artifact-locks.json` and `artifact-ledger.jsonl`, and
 `examples/blood/worked/plans/decided-mvp/build/` and are generated through the
 CLI/accept/record path, never hand-edited.
 
-The TUI and UI open `examples/blood/worked` by default, show artifact freshness
-lines/badges (`pilot-chart: CURRENT`) alongside proof freshness, and accept a
-note only on an explicit user action through `decided.accept`:
+The TUI and UI search upward from the current directory for
+`examples/blood/worked` by default (falling back to a standard `wiki/` +
+`sources.sql` layout), show artifact freshness lines/badges
+(`pilot-chart: CURRENT`) alongside proof freshness, and accept a note only on an
+explicit user action through `decided.accept`. In the TUI, `Up`/`k` and
+`Down`/`j` move the selection, `Home`/`End` jump to the first/last note,
+`PageUp`/`PageDown` move by 10 notes, `r` reloads, `a` accepts the selected
+note, and `q`/`Esc` quit; Accept and error feedback appear in a colored toast
+row and colored footer status/key hints (`.Ok` on accept, `.Danger` on errors,
+`.Warn` when no note is selected, and `.Info` on reload):
 
 ```bash
 blood run decided_tui.main -- --help
@@ -119,17 +127,18 @@ blood build decided_ui.main -o decided-ui.exe
 
 See [`blood/README.md`](blood/README.md), [`docs/blood.md`](docs/blood.md), and
 the package READMEs under `blood/packages/` for options, outputs, and binding
-differences. The Rust commands below remain unchanged.
+differences. The Rust quickstart commands below run from `examples/worked`.
 
 ## Worked-example quickstart
 
-The repository root contains the three IMU notes from `SPEC.md`:
+The Rust worked example under `examples/worked/` contains the three IMU notes
+from `SPEC.md`:
 
-- `wiki/imu_sample_rate.md` with `sql check=rate-holds`;
-- `wiki/imu_cutoff.md` with `sql check=below-nyquist`,
+- `examples/worked/wiki/imu_sample_rate.md` with `sql check=rate-holds`;
+- `examples/worked/wiki/imu_cutoff.md` with `sql check=below-nyquist`,
   `sql check=noise-tolerable`, `{{imu_cutoff}}`, `![[imu_sample_rate]]`, and a
   mention of `[[overload_drop_oldest]]`;
-- `wiki/overload_drop_oldest.md`.
+- `examples/worked/wiki/overload_drop_oldest.md`.
 
 It also contains the tank-planning notes `peak_flow`, `contact_time` (an open
 decision with `ready=pilot-results`), `tank_layout`, `baffle_factor`, and
@@ -141,10 +150,17 @@ sites: `decided!("imu_cutoff", Hertz(40.0))`,
 `decided!("baffle_factor", 0.5)`, and
 `derive!("tank_volume", |flow, time, baffle| contact_volume(flow, time, baffle))`.
 
-Run the full test suite and CLI smoke checks from the repository root:
+Run the full test suite from the repository root:
 
 ```bash
 cargo test --workspace
+```
+
+From the repository root, run the CLI smoke checks from `examples/worked`, where
+the default `wiki` and `sources.sql` paths resolve to the example's own files:
+
+```bash
+cd examples/worked
 
 # Draft mode allows the provisional open decision and exits 0 when checks pass.
 cargo run -p decided-cli -- wiki check --draft
@@ -152,12 +168,19 @@ cargo run -p decided-cli -- wiki check --draft
 # Release mode rejects provisional decisions and exits 1.
 cargo run -p decided-cli -- wiki check --release
 
-# Generate the graph and manifest under plans/decided-mvp/build/.
+# Generate the graph and manifest under examples/worked/plans/decided-mvp/build/.
 cargo run -p decided-cli -- wiki graph
 cargo run -p decided-cli -- wiki manifest
 ```
 
-To record artifact provenance explicitly (for example on an evidence note):
+From the repository root, the same checks can be run with
+`--wiki-dir examples/worked/wiki --sources examples/worked/sources.sql` (add
+`--ledger`, `--lock-file`, and `--artifact-root` under
+`examples/worked/plans/decided-mvp/build/` to keep generated files in the
+example).
+
+To record artifact provenance explicitly (for example on an evidence note that
+declares an `artifact name=` block):
 
 ```bash
 cargo run -p decided-cli -- wiki artifact record <note-id>
@@ -168,17 +191,19 @@ Recording hashes the current note and declared sources, updates
 DuckDB `decided_artifact_ledger` table. It never executes the declared command
 and never writes acceptance locks. `wiki check` reports artifact freshness
 (`CURRENT`/`STALE`/`UNRECORDED`) and summary counts without changing exit
-codes.
+codes. The Rust worked example has no artifact note; artifact provenance is
+demonstrated by `evidence_pilot_chart` in
+[`examples/blood/worked/`](examples/blood/worked/README.md).
 
-The sample IMU evidence (`evidence/imu.csv`) uses far-future timestamps so the
-rolling 7-day and 30-day checks in the worked notes stay deterministic for
-local smoke runs. `sources.sql` also declares `pilot_runs` as an empty view
-before the expected 2027-03-15 pilot date, so the `pilot-results` ready query
-reports `WAITING` in the quickstart. Replace that view when real pilot rows are
-available; rows make the ready query report `READY` and make `wiki beads sync`
-propose a ready-query work item.
+The sample IMU evidence (`examples/worked/evidence/imu.csv`) uses far-future
+timestamps so the rolling 7-day and 30-day checks in the worked notes stay
+deterministic for local smoke runs. `examples/worked/sources.sql` also declares
+`pilot_runs` as an empty view before the expected 2027-03-15 pilot date, so the
+`pilot-results` ready query reports `WAITING` in the quickstart. Replace that
+view when real pilot rows are available; rows make the ready query report
+`READY` and make `wiki beads sync` propose a ready-query work item.
 
-To record acceptance explicitly:
+To record acceptance explicitly (run from `examples/worked`):
 
 ```bash
 cargo run -p decided-cli -- wiki accept imu_sample_rate
@@ -280,12 +305,15 @@ use an SQL `check` over the underlying data.
 
 The proc macros resolve notes in this order: `DECIDED_WIKI_DIR` if set, else
 the nearest `wiki/` directory walking up from `CARGO_MANIFEST_DIR`, else the
-current-directory `wiki/`. This lets nested examples resolve their own wiki while
-`examples/worked` continues to resolve the root wiki. The CLI source scanner
-uses `syn` to recover call sites, values, units, admissible ranges, and
+current-directory `wiki/`. This lets nested examples resolve their own wiki;
+`examples/worked` resolves its own `examples/worked/wiki`. The CLI source
+scanner uses `syn` to recover call sites, values, units, admissible ranges, and
 data-flow edges on every run, so graph and manifest data cannot be stale.
 Directory scans skip hidden directories, `target`, `worktrees`, `plans`,
-`vendor`, `dist`, `node_modules`, and `tests/fixtures`.
+`vendor`, `dist`, `node_modules`, symlinks, and `tests/fixtures`; nested example
+directories that carry their own `wiki/` (such as `examples/worked/` and
+`examples/microgrid/`) are skipped unless that wiki is the active `--wiki-dir`
+or the directory is an explicit `--scan` root.
 
 A decision note may have exactly one `decided!` site; duplicate sites are
 rejected, and callers can require explicit decision IDs with
@@ -456,7 +484,9 @@ wiki graph    [--output <path>] [--artifact-root <dir>] [--wiki-dir <dir>] [--sc
 wiki manifest [--output <path>] [--artifact-root <dir>] [--wiki-dir <dir>] [--scan <path>]... [--require-decided <id>]...
 ```
 
-Outputs default under `plans/decided-mvp/build/` (overridden by
+Outputs default under `plans/decided-mvp/build/` relative to the current
+directory (for the Rust worked example run from `examples/worked`, that is
+`examples/worked/plans/decided-mvp/build/`; overridden by
 `DECIDED_ARTIFACT_ROOT` or `--artifact-root`):
 
 - `graph.json` (`decided.graph.v1`) — nodes for every note plus

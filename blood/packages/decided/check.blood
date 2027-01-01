@@ -114,6 +114,45 @@ priv fn chk_resolve(root: str, path: str) -> str {
     std.path.join(root, path)
 }
 
+priv fn chk_path_exists(path: str) -> bool needs { std.sys.Fs } {
+    match try { std.sys.Fs.exists(path)? } {
+        .Ok(found) => found,
+        .Err(_) => false,
+    }
+}
+
+priv fn chk_markers_present(dir: str, markers: Vec<str>) -> bool needs { std.sys.Fs } {
+    for marker in markers {
+        if !chk_path_exists(std.path.join(dir.clone(), marker.clone())) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn find_ancestor_root(start: str, markers: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    if start.len() == 0 || markers.len() == 0 {
+        return .None
+    }
+    let flavor = std.path.host_flavor()
+    let current = start.clone()
+    loop {
+        if chk_markers_present(current.clone(), markers.clone()) {
+            return .Some(current.clone())
+        }
+        match std.path.parent_view_in(flavor, current.clone()) {
+            .Some(parent_view) => {
+                let parent = parent_view.to_owned()
+                if parent.len() == 0 || parent == current {
+                    return .None
+                }
+                current = parent
+            },
+            .None => return .None,
+        }
+    }
+}
+
 priv fn chk_resolve_lock(root: str, lock_file: str) -> str {
     if lock_file.len() == 0 {
         return chk_resolve(root, default_lock_path())

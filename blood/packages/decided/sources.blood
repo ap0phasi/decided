@@ -1055,12 +1055,27 @@ priv fn sq_load_statement(statement: str, root: str) needs { std.sys.Fs, sql.Db 
     }
 }
 
+priv fn sq_source_base_dir(sources_path: str, root: str) -> str {
+    let flavor = std.path.host_flavor()
+    match std.path.parent_view_in(flavor, sources_path.clone()) {
+        .Some(parent_view) => {
+            let parent = parent_view.to_owned()
+            if parent.len() > 0 && parent != "." {
+                return parent
+            }
+        },
+        .None => {},
+    }
+    root.clone()
+}
+
 pub fn load_sources(sources_path: str, root: str) needs { std.sys.Fs, sql.Db } fails { Error } {
     let source_text = sq_read_text(sources_path, "sources file")?
     let stripped = sq_strip_comments(source_text)?
     let statements = sq_split_top_level(stripped, 59)?
+    let base_dir = sq_source_base_dir(sources_path, root)
     for statement in statements {
-        sq_load_statement(statement, root)?
+        sq_load_statement(statement, base_dir)?
     }
 }
 
@@ -1125,6 +1140,7 @@ priv fn sq_extract_csv_paths(sql_text: str) -> Vec<str> {
 
 pub fn compute_data_snapshot(sources_path: str, root: str) -> str needs { std.sys.Fs } fails { Error } {
     let payload = std.bytes.Bytes.new()
+    let base_dir = sq_source_base_dir(sources_path.clone(), root)
     let source_opt: Option<str> = try std.sys.Fs.read_text(sources_path)
     if source_opt is .Some(source_text) {
         sq_append_blob_text(mut payload, "sources.sql", source_text.clone())
@@ -1155,7 +1171,7 @@ pub fn compute_data_snapshot(sources_path: str, root: str) -> str needs { std.sy
             let resolved = if std.path.is_abs(relative) {
                 relative.clone()
             } else {
-                std.path.join(root, relative)
+                std.path.join(base_dir.clone(), relative)
             }
             let read_result = try std.sys.Fs.read(resolved)
             match read_result {

@@ -27,7 +27,7 @@ use decided::lock::{
 };
 use decided::manifest::{Manifest, ManifestError};
 use decided::proof::{proof_lock_path, ProofError, ProofLockFile, ProofResult};
-use decided::scan::{scan_roots, ScanError, SourceScan};
+use decided::scan::{scan_roots_with_wiki, ScanError, SourceScan};
 use decided::status::{
     enforce_build_mode, BuildMode, DecisionStatusInput, Status, StatusError, StatusGraph,
 };
@@ -518,6 +518,7 @@ impl From<ManifestError> for CheckError {
 fn run_source_scan(
     source_roots: &[PathBuf],
     fallback_root: &Path,
+    wiki_dir: &Path,
     enabled: bool,
 ) -> Result<SourceScan, CheckError> {
     if !enabled {
@@ -528,7 +529,7 @@ fn run_source_scan(
     } else {
         source_roots.to_vec()
     };
-    Ok(scan_roots(roots)?)
+    Ok(scan_roots_with_wiki(roots, Some(wiki_dir))?)
 }
 
 fn merge_manifest_values(
@@ -617,7 +618,12 @@ fn proof_root_for_check(wiki_dir: &Path, fallback_root: &Path) -> PathBuf {
 /// Run `wiki check` with explicit options.
 pub fn execute_check(options: &CheckOptions) -> Result<CheckReport, CheckError> {
     let wiki = Wiki::load_dir(&options.wiki_dir)?;
-    let scan = run_source_scan(&options.source_roots, &options.root, options.scan_sources)?;
+    let scan = run_source_scan(
+        &options.source_roots,
+        &options.root,
+        &options.wiki_dir,
+        options.scan_sources,
+    )?;
     let graph = build_graph_with_scan(&wiki, &scan, &options.call_sites, &options.decision_ids)?;
     let manifest = Manifest::from_scan(&scan);
     validate_admissible_ranges(&manifest)?;
@@ -924,7 +930,12 @@ pub fn execute_accept(options: &AcceptOptions) -> Result<AcceptReport, CheckErro
     if !wiki.contains(&note_id) {
         return Err(CheckError::UnknownNote(note_id));
     }
-    let scan = run_source_scan(&options.source_roots, &options.root, options.scan_sources)?;
+    let scan = run_source_scan(
+        &options.source_roots,
+        &options.root,
+        &options.wiki_dir,
+        options.scan_sources,
+    )?;
     let graph = build_graph_with_scan(&wiki, &scan, &[], &None)?;
     let manifest = Manifest::from_scan(&scan);
     let values = merge_manifest_values(&manifest, &options.values)?;

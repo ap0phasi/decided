@@ -218,8 +218,10 @@ is read-only.
 source forms are `CREATE VIEW <name> AS SELECT * FROM read_csv_auto('<path>')`,
 `read_csv('<path>', header = true, columns = { 'col': 'TYPE' })`,
 `SELECT ... WHERE FALSE` empty views, and any other `CREATE VIEW` without
-`read_csv` (executed directly through SQLite). CSV files are read from `root`
-and loaded into SQLite tables; `read_csv_auto` reads a header row and infers
+`read_csv` (executed directly through SQLite). Relative CSV paths are resolved
+relative to the directory containing `sources.sql` (falling back to `root` when
+it has no directory) and loaded into SQLite tables; `read_csv_auto` reads a
+header row and infers
 `INTEGER`/`REAL`/`TEXT`; explicit `columns` maps accept `VARCHAR`/`TEXT`,
 `DOUBLE`/`REAL`/`FLOAT`, and `INTEGER`/`BIGINT`/`INT`. Empty fields become SQL
 `NULL`. Data snapshot hashes `sources.sql` plus referenced CSV paths and

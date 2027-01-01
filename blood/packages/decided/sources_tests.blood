@@ -77,6 +77,36 @@ CREATE VIEW nums AS SELECT 1 AS n;"#,
     }
 }
 
+test "resolves csv paths relative to sources directory" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-sources-nested")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let case_dir = std.path.join(root.clone(), "case")
+        std.sys.Fs.make_dir_all(std.path.join(case_dir.clone(), "evidence"))?
+        let csv_path = std.path.join(case_dir.clone(), "evidence/imu.csv")
+        std.sys.write_text(csv_path.clone(), "dt_us,noise_rms\n1000,0.01\n1000,0.02\n")?
+        let sources = std.path.join(case_dir, "sources.sql")
+        std.sys.write_text(
+            sources.clone(),
+            r#"CREATE VIEW imu AS SELECT * FROM read_csv_auto('evidence/imu.csv');
+"#,
+        )?
+        provide { sql.sqlite.Memory } {
+            decided.load_sources(sources.clone(), root.clone())?
+            let count = sql.scalar<i64>("SELECT count(*) FROM imu", [])?
+            assert count == 2
+            let noisy = sql.scalar<i64>("SELECT count(*) FROM imu WHERE noise_rms > 0.015", [])?
+            assert noisy == 1
+        }
+        let first = decided.compute_data_snapshot(sources.clone(), root.clone())?
+        assert first.starts_with("sha256:")
+        std.sys.write_text(csv_path, "dt_us,noise_rms\n2000,0.03\n")?
+        let changed = decided.compute_data_snapshot(sources, root)?
+        assert changed != first
+    }
+}
+
 test "data snapshot is deterministic and tracks csv changes" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("decided-sources-snapshot")?

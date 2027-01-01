@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use decided::graph::{validate_call_sites_with_decisions_and_data_flow, Graph, GraphErrors};
 use decided::manifest::{GraphArtifact, Manifest, ManifestError};
-use decided::scan::{scan_roots, ScanError, SourceScan};
+use decided::scan::{scan_roots_with_wiki, ScanError, SourceScan};
 use decided::wiki::{Wiki, WikiError};
 use serde::{Deserialize, Serialize};
 
@@ -149,7 +149,7 @@ fn load_validated_graph(
 /// Execute `wiki graph`: load wiki, scan sources, validate, and write JSON.
 pub fn execute_graph(options: &ArtifactOptions) -> Result<GraphReport, ArtifactError> {
     let wiki = Wiki::load_dir(&options.wiki_dir)?;
-    let scan = scan_roots(&options.scan_roots)?;
+    let scan = scan_roots_with_wiki(&options.scan_roots, Some(&options.wiki_dir))?;
     let graph = load_validated_graph(&wiki, &scan, &options.required_decisions)?;
     let artifact = GraphArtifact::from_graph(&graph, &scan);
     artifact.write(&options.output)?;
@@ -165,7 +165,7 @@ pub fn execute_graph(options: &ArtifactOptions) -> Result<GraphReport, ArtifactE
 /// Execute `wiki manifest`: load wiki, scan sources, validate, and write JSON.
 pub fn execute_manifest(options: &ArtifactOptions) -> Result<ManifestReport, ArtifactError> {
     let wiki = Wiki::load_dir(&options.wiki_dir)?;
-    let scan = scan_roots(&options.scan_roots)?;
+    let scan = scan_roots_with_wiki(&options.scan_roots, Some(&options.wiki_dir))?;
     let graph = load_validated_graph(&wiki, &scan, &options.required_decisions)?;
     let _ = graph;
     let manifest = Manifest::from_scan(&scan);

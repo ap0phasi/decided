@@ -9,6 +9,42 @@ priv fn check_find_note(report: CheckReport, id: str) -> Option<NoteReport> {
     .None
 }
 
+test "find_ancestor_root walks upward for marker paths" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-ancestor")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let nested = std.path.join(std.path.join(root.clone(), "blood"), "packages")
+        std.sys.Fs.make_dir_all(std.path.join(root.clone(), "examples/blood/worked/wiki"))?
+        std.sys.Fs.make_dir_all(nested.clone())?
+
+        let markers: Vec<str> = ["examples/blood/worked/wiki"]
+        match find_ancestor_root(nested.clone(), markers.clone()) {
+            .Some(found) => assert found == root,
+            .None => assert false,
+        }
+        match find_ancestor_root(root.clone(), markers) {
+            .Some(found) => assert found == root,
+            .None => assert false,
+        }
+
+        let standard: Vec<str> = ["wiki", "sources.sql"]
+        assert find_ancestor_root(nested.clone(), standard.clone()) is .None
+        std.sys.Fs.make_dir_all(std.path.join(root.clone(), "wiki"))?
+        assert find_ancestor_root(nested.clone(), standard.clone()) is .None
+        std.sys.write_text(std.path.join(root.clone(), "sources.sql"), "")?
+        match find_ancestor_root(nested, standard) {
+            .Some(found) => assert found == root,
+            .None => assert false,
+        }
+
+        let missing: Vec<str> = ["no-such-marker-dir/marker"]
+        assert find_ancestor_root(root, missing) is .None
+        let empty: Vec<str> = []
+        assert find_ancestor_root(".".clone(), empty) is .None
+    }
+}
+
 test "check and accept flow updates statuses" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("decided-check-accept")?
@@ -244,6 +280,50 @@ SELECT 1 AS ok WHERE 1 = 0
         assert second.check_failures == 1
         let rows_after = decided.read_ledger(ledger_path)?
         assert rows_after.len() == 6
+    }
+}
+
+test "check resolves csv sources relative to sources file directory" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-check-nested-sources")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        let worked = std.path.join(root.clone(), "examples/blood/worked")
+        std.sys.Fs.make_dir_all(std.path.join(worked.clone(), "wiki"))?
+        std.sys.Fs.make_dir_all(std.path.join(worked.clone(), "evidence"))?
+        std.sys.write_text(
+            std.path.join(worked.clone(), "evidence/imu.csv"),
+            "dt_us,noise_rms\n1000,0.01\n1001,0.02\n",
+        )?
+        std.sys.write_text(
+            std.path.join(worked.clone(), "sources.sql"),
+            r#"CREATE VIEW imu AS SELECT * FROM read_csv_auto('evidence/imu.csv');
+"#,
+        )?
+        std.sys.write_text(
+            std.path.join(worked.clone(), "wiki/imu.md"),
+            r#"```sql check=cutoff-ok
+SELECT 1 FROM imu WHERE dt_us < 990 LIMIT 1
+```
+"#,
+        )?
+        let report = decided.check(CheckOptions {
+            root: root.clone(),
+            wiki_dir: "examples/blood/worked/wiki".clone(),
+            sources: "examples/blood/worked/sources.sql".clone(),
+        })?
+        assert report.check_failures == 0
+        assert report.exit_code() == 0
+        assert report.data_snapshot.starts_with("sha256:")
+        assert report.statuses.get_cloned_str("imu") == .Some(Status.Unaccepted)
+        match check_find_note(report, "imu") {
+            .Some(note) => {
+                assert note.queries.len() == 1
+                assert note.queries[0].status == "PASS"
+                assert note.queries[0].detail is .None
+            },
+            .None => assert false,
+        }
     }
 }
 

@@ -8,8 +8,9 @@ accepts the selected note explicitly through `decided.check` and
 
 ## Running
 
-From the repository root, with no arguments it opens the Blood worked example
-under `examples/blood/worked`:
+From anywhere inside the repository, with no arguments it searches upward from
+the current directory for the Blood worked example under `examples/blood/worked`
+and opens it:
 
 ```sh
 blood run decided_tui.main
@@ -36,33 +37,49 @@ Defaults:
 - draft mode
 
 Paths are resolved relative to `--root` by the core check/accept
-implementation. When `--root` is given, any path option you do not override
-defaults to the standard layout relative to that root (`wiki`, `sources.sql`,
-the root scan tree, and the core `plans/decided-mvp/build/` lock/ledger
-defaults), so pointing the TUI at another decided repository is just
-`decided-tui --root <dir>`. Invalid options print usage and exit 2; `--help`
-prints usage and exits 0 before opening the terminal.
+implementation. With no path options, load time resolves the current directory
+and searches upward for an ancestor containing `examples/blood/worked/wiki`,
+using that ancestor as the root while keeping the example-relative paths above
+(so the defaults work from the repository root, `blood/`, or any subdirectory).
+If no worked example ancestor is found, it searches for an ancestor containing
+both `wiki/` and `sources.sql` and uses the standard root-relative defaults
+there. When `--root` or any path option is given, resolution is skipped and
+the explicit options are honored; when `--root` is given, any path option you
+do not override defaults to the standard layout relative to that root (`wiki`,
+`sources.sql`, the root scan tree, and the core `plans/decided-mvp/build/`
+lock/ledger defaults), so pointing the TUI at another decided repository is
+just `decided-tui --root <dir>`. Invalid options print usage and exit 2;
+`--help` prints usage and exits 0 before opening the terminal.
 
 ## Using it
 
 - Header shows the title, mode, root, summary counts, and `Reload` / `Accept` /
   `Quit` buttons.
 - Left panel lists notes as `STATUS id` rows; click or focus with `Tab` and
-  press `Enter`/`Space` to select. The list scrolls to keep the selection
-  visible.
+  press `Enter`/`Space` to select. `Up`/`k` and `Down`/`j` move the selection
+  to the previous/next note, `Home`/`End` jump to the first/last note, and
+  `PageUp`/`PageDown` move by 10 notes; navigation works regardless of which
+  button has focus and the selection is clamped to the available notes
+  (including an empty list). The list scrolls to keep the selection visible.
 - Right panel shows the selected note id, status, rests-on/related links, the
   note source (rendered as untrusted text), SQL check/ready results, proof
   freshness, and artifact freshness lines (`artifact <name>: CURRENT`,
   `STALE`, or `UNRECORDED`, with detail). Artifact lines are attention only and
   never change the note's status or exit code.
-- Footer shows key hints and feedback messages (`reloaded`, `accepted <id>
-  <hash-prefix>`, error text).
+- Feedback appears in a colored `tui.kit.toast` row between the summary and
+  main panels and in the colored footer status, colored by severity: `.Ok` on
+  accept (green), `.Danger` on errors (red), `.Warn` when no note is selected
+  (amber), and `.Info` on reload (blue). Messages include `reloaded`,
+  `accepted <id> sha256:...`, and warning/error text.
+- Footer shows colored key hints. `r` reloads and `a` accepts the selected
+  note.
 - `q` or `Esc` quits; `Ctrl-C` also quits through the runtime.
 
 `Reload` reruns `decided.check` (which appends a ledger row per query) and
 preserves the selection when possible. `Accept` is always an explicit press:
 it calls `decided.accept` for the selected note with `accepted_by:
-"decided-tui"`, then reloads and reports the new lock hash prefix. No lock
+"decided-tui"`, then reloads, reports the new lock hash prefix
+(`accepted <id> sha256:...`), and updates the selected note's status. No lock
 file is written directly by the TUI.
 
 ## Tests
@@ -73,8 +90,9 @@ blood test
 
 Tests are headless through `tui.TestApp<Msg>` and use temporary fixtures, so
 they do not touch the worked example's locks or ledgers. They cover CLI parsing,
-drawing and selection, artifact freshness display, explicit acceptance writing a
-lock and reloading status, and key handling.
+default-path resolution from nested directories, drawing and selection, artifact
+freshness display, explicit acceptance writing a lock and reloading status, and
+key handling.
 
 ## Manifest
 
