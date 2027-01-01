@@ -7,6 +7,7 @@ pub struct AppConfig {
     pub scan_root: str = "examples/blood/worked"
     pub lock_file: str = "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json"
     pub ledger: str = "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl"
+    pub bd: str = ""
     pub mode: decided.BuildMode = .Draft
 }
 
@@ -23,10 +24,18 @@ pub enum Msg {
     Quit,
 }
 
+pub struct BeadsState {
+    pub issues: Vec<decided.BeadIssue>,
+    pub existing: Vec<decided.BeadRecord>,
+    pub plan: Option<decided.BeadSyncReport>,
+    pub error: Option<str>,
+}
+
 pub struct State {
     pub config: AppConfig,
     pub report: decided.CheckReport,
     pub wiki: decided.Wiki,
+    pub beads: BeadsState,
     pub selected: u64,
     pub message: str,
     pub message_kind: tui.kit.ToastKind,
@@ -52,6 +61,8 @@ Options:
                         (default: examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json)
   --ledger <path>       JSONL ledger relative to root
                         (default: examples/blood/worked/plans/decided-mvp/build/ledger.jsonl)
+  --bd <path>           beads binary for read-only issue status
+                        (default: DECIDED_BD_BIN or bd)
   --release             check in release mode (default: draft)
   --draft               check in draft mode (default)
   --help, -h            show this help and exit
@@ -115,6 +126,7 @@ pub fn parse_args(raw: Vec<str>) -> Result<CliAction, str> {
     let scan_root = "examples/blood/worked"
     let lock_file = "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json"
     let ledger = "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl"
+    let bd = ""
     let saw_draft = false
     let saw_release = false
     let root_set = false
@@ -181,6 +193,12 @@ pub fn parse_args(raw: Vec<str>) -> Result<CliAction, str> {
             ledger = args[i + 1].clone()
             ledger_set = true
             i += 2
+        } else if arg == "--bd" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--bd`")
+            }
+            bd = args[i + 1].clone()
+            i += 2
         } else if arg.starts_with("--") {
             return Result.Err("unknown option `$arg`")
         } else {
@@ -212,8 +230,22 @@ pub fn parse_args(raw: Vec<str>) -> Result<CliAction, str> {
         scan_root,
         lock_file,
         ledger,
+        bd,
         mode,
     }))
+}
+
+pub fn resolve_bd_binary(config: AppConfig) -> str needs { std.sys.Env } {
+    if config.bd.len() > 0 {
+        return config.bd.clone()
+    }
+    let env_bd = std.sys.Env.var("DECIDED_BD_BIN")
+    if env_bd is .Some(found) {
+        if found.len() > 0 {
+            return found.clone()
+        }
+    }
+    "bd".clone()
 }
 
 priv fn default_worked_config(config: AppConfig) -> bool {
@@ -249,6 +281,7 @@ pub fn resolve_default_config_from(config: AppConfig, start: str) -> AppConfig n
                 scan_root: "".clone(),
                 lock_file: "".clone(),
                 ledger: "".clone(),
+                bd: config.bd.clone(),
                 mode: config.mode,
             }
         },
@@ -316,7 +349,29 @@ priv fn empty_report(config: AppConfig) -> decided.CheckReport {
     }
 }
 
-pub fn load_state(config: AppConfig) -> State needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+pub fn beads_plan_state(
+    issues: Vec<decided.BeadIssue>,
+    existing: Vec<decided.BeadRecord>,
+) -> BeadsState {
+    let plan = decided.plan_beads(issues.clone(), existing.clone())
+    BeadsState {
+        issues: issues.clone(),
+        existing: existing.clone(),
+        plan: .Some(plan),
+        error: .None,
+    }
+}
+
+pub fn beads_unavailable_state(issues: Vec<decided.BeadIssue>, error: str) -> BeadsState {
+    BeadsState {
+        issues: issues.clone(),
+        existing: [],
+        plan: .None,
+        error: .Some(error.clone()),
+    }
+}
+
+pub fn load_state(config: AppConfig) -> State needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     let resolved = resolve_default_config(config)
     let message = ""
     let message_kind = tui.kit.ToastKind.Info
@@ -349,10 +404,23 @@ pub fn load_state(config: AppConfig) -> State needs { std.sys.Fs, std.sys.Clock,
             decided.Wiki.new()
         },
     }
+    let issues = decided.issues_from_check_report(report.clone())
+    let bd_binary = resolve_bd_binary(resolved.clone())
+    let listed = provide { decided.BeadAdapter.Cli(bd_binary.clone(), resolved.root.clone()) } {
+        try decided.BeadAdapter.list_beads()
+    }
+    let beads = match listed {
+        .Ok(existing) => beads_plan_state(issues.clone(), existing),
+        .Err(e) => beads_unavailable_state(
+            issues.clone(),
+            "bd unavailable: ${decided.BeadError.describe(e)}",
+        ),
+    }
     State {
         config: resolved.clone(),
         report,
         wiki,
+        beads,
         selected: 0u64,
         message,
         message_kind,
@@ -379,7 +447,7 @@ priv fn refresh_state(
     keep_selected: u64,
     message: str,
     kind: tui.kit.ToastKind,
-) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     let fresh = load_state(state.config.clone())
     let selected = clamp_selected(fresh.report.notes.len(), keep_selected)
     let fresh_message = fresh.message.clone()
@@ -387,6 +455,7 @@ priv fn refresh_state(
     let had_fresh_message = fresh_message.len() > 0
     state.report = fresh.report
     state.wiki = fresh.wiki
+    state.beads = fresh.beads
     state.selected = selected
     state.message = if had_fresh_message { fresh_message } else { message.clone() }
     state.message_kind = if had_fresh_message { fresh_kind } else { kind }
@@ -395,7 +464,7 @@ priv fn refresh_state(
 pub fn update(
     mut state: State,
     move msg: Msg,
-) -> tui.Action needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+) -> tui.Action needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     match move msg {
         .Select(index) => select_note(mut state, index),
         .Reload => {
@@ -446,7 +515,7 @@ pub fn update(
 pub fn on_key(
     mut state: State,
     ev: terminal.Event,
-) -> tui.Action needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+) -> tui.Action needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } {
     if tui.matches_chord(tui.chord('q', 0), ev)
         || tui.matches_chord(tui.chord(terminal.KEY_ESCAPE, 0), ev)
     {
@@ -527,6 +596,43 @@ priv fn artifact_result_ink(result: decided.ArtifactResult, th: tui.Theme) -> tu
     }
 }
 
+priv fn issues_for_note(issues: Vec<decided.BeadIssue>, note_id: str) -> Vec<decided.BeadIssue> {
+    let out: Vec<decided.BeadIssue> = []
+    for issue in issues {
+        if issue.key.note_id == note_id {
+            out.push(issue.clone())
+        }
+    }
+    out
+}
+
+priv fn bead_record_for_key(
+    records: Vec<decided.BeadRecord>,
+    key: decided.BeadKey,
+) -> Option<decided.BeadRecord> {
+    for record in records {
+        let record_key = record.key()
+        if record_key is .Some(found) {
+            if found == key {
+                return .Some(record.clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn bead_plan_for_key(
+    plan: decided.BeadSyncReport,
+    key: decided.BeadKey,
+) -> Option<decided.BeadIssueResult> {
+    for result in plan.issues {
+        if result.key == key {
+            return .Some(result.clone())
+        }
+    }
+    .None
+}
+
 priv fn link_targets(links: Vec<decided.Link>) -> str {
     let out = ""
     let n = links.len()
@@ -588,6 +694,28 @@ priv fn draw_summary(state: State, th: tui.Theme, mut v: tui.View<Msg>) {
             .Provisional => { provisional += 1 },
         }
     }
+    let beads_issues = state.beads.issues.len()
+    let beads_text = "Beads "
+    std.text.push_u64(mut beads_text, beads_issues)
+    let beads_error = state.beads.error.clone()
+    let beads_plan = state.beads.plan.clone()
+    if beads_error is .Some(_) {
+        beads_text.push(" (bd unavailable)")
+    } else if beads_plan is .Some(plan) {
+        beads_text.push(": would create ")
+        std.text.push_u64(mut beads_text, plan.would_create)
+        beads_text.push(", update ")
+        std.text.push_u64(mut beads_text, plan.would_update)
+        beads_text.push(", reopen ")
+        std.text.push_u64(mut beads_text, plan.would_reopen)
+    }
+    let beads_ink = if beads_error is .Some(_) {
+        th.warn
+    } else if beads_issues > 0 {
+        th.accent
+    } else {
+        th.quiet
+    }
     v.row_keyed(
         "summary",
         width: .Fill,
@@ -610,6 +738,12 @@ priv fn draw_summary(state: State, th: tui.Theme, mut v: tui.View<Msg>) {
             foreground: th.accent.foreground,
             attributes: th.accent.attributes,
             bold: provisional > 0,
+        )
+        v.text(
+            beads_text,
+            foreground: beads_ink.foreground,
+            attributes: beads_ink.attributes,
+            bold: beads_issues > 0,
         )
     }
 }
@@ -746,7 +880,12 @@ priv fn draw_note_detail(state: State, th: tui.Theme, mut v: tui.View<Msg>) {
             )
         },
     }
-    if note.queries.len() > 0 || note.proofs.len() > 0 || note.artifacts.len() > 0 {
+    let note_issues = issues_for_note(state.beads.issues.clone(), note.note_id.clone())
+    if note.queries.len() > 0
+        || note.proofs.len() > 0
+        || note.artifacts.len() > 0
+        || note_issues.len() > 0
+    {
         v.divider(foreground: th.border)
         v.text("Results", foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
         for q in note.queries {
@@ -802,6 +941,70 @@ priv fn draw_note_detail(state: State, th: tui.Theme, mut v: tui.View<Msg>) {
                 width: .Fill,
                 wrap: true,
             )
+        }
+        if note_issues.len() > 0 {
+            v.text(
+                "Beads",
+                foreground: th.title.foreground,
+                attributes: th.title.attributes,
+                bold: true,
+            )
+            let beads_error = state.beads.error.clone()
+            if beads_error is .Some(err) {
+                v.text_untrusted(
+                    err,
+                    foreground: th.warn.foreground,
+                    attributes: th.warn.attributes,
+                    width: .Fill,
+                    wrap: true,
+                )
+            }
+            let beads_existing = state.beads.existing.clone()
+            let beads_plan = state.beads.plan.clone()
+            for issue in note_issues {
+                let dedup = issue.key.dedup_key()
+                let title_line = dedup.clone()
+                title_line.push(": ")
+                title_line.push(issue.title.clone())
+                let issue_ink = if beads_error is .Some(_) { th.warn } else { th.accent }
+                v.text_untrusted(
+                    title_line,
+                    foreground: issue_ink.foreground,
+                    attributes: issue_ink.attributes,
+                    width: .Fill,
+                    wrap: true,
+                )
+                let detail_line = ""
+                let existing_opt = bead_record_for_key(
+                    beads_existing.clone(),
+                    issue.key.clone(),
+                )
+                if existing_opt is .Some(record) {
+                    detail_line.push("bead ")
+                    detail_line.push(record.id.clone())
+                    detail_line.push(" (")
+                    detail_line.push(record.status.clone())
+                    detail_line.push(")")
+                }
+                if beads_plan is .Some(plan) {
+                    let result_opt = bead_plan_for_key(plan, issue.key.clone())
+                    if result_opt is .Some(result) {
+                        if detail_line.len() > 0 {
+                            detail_line.push("  ")
+                        }
+                        detail_line.push(decided.BeadAction.as_str(result.action))
+                    }
+                }
+                if detail_line.len() > 0 {
+                    v.text_untrusted(
+                        detail_line,
+                        foreground: th.quiet.foreground,
+                        attributes: th.quiet.attributes,
+                        width: .Fill,
+                        wrap: true,
+                    )
+                }
+            }
         }
     }
 }
@@ -910,6 +1113,7 @@ priv fn tui_run(
     std.sys.Fs,
     std.sys.Clock,
     std.sys.Env,
+    std.sys.Process,
     std.sys.Stdio,
     terminal.HostSys,
     terminal.TermWakeCtlSys,

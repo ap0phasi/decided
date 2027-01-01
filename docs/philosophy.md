@@ -107,7 +107,10 @@ result, decision status, git commit, and a content-derived data snapshot over
 the ledger is a history of observations, not a mutable status cache. Generated
 `graph.json` and `manifest.json` provide a machine-readable view of the same
 record. Beads, where used, is explicitly derived and disposable: a work queue
-for attention, not the state of the decision.
+for attention, not the state of the decision. Both implementations reconcile the
+same six issue kinds, including attention-only `artifact-provenance` items for
+stale or unrecorded artifact blocks, and the Blood TUI shows that Beads state
+read-only.
 
 ### Artifact provenance is not claim verification
 
@@ -129,10 +132,14 @@ falsifiable and intact.
 
 ### Guardrails against quiet corruption
 
-Several small rules carry a lot of weight. `wiki beads sync` creates and
-reopens work items but never accepts a decision or edits notes, SQL,
-`sources.sql`, code, or locks; it reports failures and never loosens queries to
-make a gate pass. Proof block declarations and `sources.sql` are trusted
+Several small rules carry a lot of weight. `wiki beads sync` and `decided beads
+sync` create and reopen work items but never accept a decision or edit notes,
+SQL, `sources.sql`, code, or locks; they report failures and never loosen queries
+to make a gate pass. Closing a Bead never accepts a decision, and the Blood TUI
+shows Beads attention read-only (derived issues, plus existing Bead IDs/statuses
+and planned actions when `bd list` succeeds, degrading to derived issues plus an
+unavailable message when `bd` is missing) with no sync action. Proof block
+declarations and `sources.sql` are trusted
 declarations whose changes require human review. The Rust SQL path validates
 single read-only statements, runs DuckDB with locked configuration and limited
 external access, and `wiki prove` is the only executor of proof commands. The
@@ -264,8 +271,10 @@ proof, changed data, or stale artifact is only noticed when someone runs a
 check. That is a deliberate "when to look again" model rather than a daemon, but
 it means the record can be arbitrarily out of date between runs. Scheduling
 belongs to cron, CI, hooks, or the surrounding orchestration, not to an implicit
-watcher inside Decided; optional future work could surface stale artifacts
-through Beads attention or keep proposed artifact outputs visible in the UI.
+watcher inside Decided. Stale or unrecorded artifacts now surface as
+attention-only `artifact-provenance` Bead items in both implementations and in
+the TUI's read-only Beads state; keeping proposed artifact outputs visible in
+the UI remains future work.
 
 ### Artifact provenance is a trusted log, not proof of production
 
@@ -299,8 +308,12 @@ range. Blood's scanner parses single-line declarations (`type Unit = base where
 self >= min && self <= max`), writes them to manifest/graph `admissible_ranges`,
 and rejects duplicates, but `decided check` does not yet enforce them against
 manifest values. The declaration exists and is visible; the gate is a
-follow-up. Beads is likewise not ported. Keep these as "not yet" rather than
-implying parity.
+follow-up. Blood's Beads port has closed the earlier gap: `decided beads sync`
+shares the six issue kinds (including attention-only `artifact-provenance`
+items for `STALE`/`UNRECORDED` artifacts), dedup keys, metadata, dry-run, and
+no-acceptance rules with Rust, and the TUI exposes a read-only Beads state. Keep
+proof execution and admissible enforcement as "not yet" rather than implying
+parity.
 
 ### Performance and concurrency
 
@@ -370,9 +383,10 @@ MVPs of it. Decided gets the hard conceptual separation right: verification,
 chosen judgment, empirical belief, and open work are distinct objects with
 distinct failure modes. The Rust implementation is the more complete reference,
 especially for compile-time note checks, DuckDB SQL, admissible-range
-enforcement, Beads, and proof execution. The Blood implementation proves that
+enforcement, and proof execution. The Blood implementation proves that
 the core model fits in a single native binary and adds self-contained TUI and
-UI layers without a web stack. The monorepo now has two implementations, which
+UI layers without a web stack, including Blood Beads parity and a read-only TUI
+Beads state. The monorepo now has two implementations, which
 is a strength for validating language-neutrality and a risk for divergence.
 
 The highest-value next steps are:
@@ -389,15 +403,15 @@ The highest-value next steps are:
    atomic append and concurrency behavior in Blood.
 4. **Blood guard hardening and parity follow-ups.** Enforce admissible ranges in
    `decided check`, decide how to report `git_commit` (currently `"unknown"` in
-   Blood), close parser/scanner validation gaps, and keep the proof-execution and
-   Beads boundaries explicitly documented.
+   Blood), close parser/scanner validation gaps, and keep the proof-execution
+   boundary and Beads `bd` prerequisite explicitly documented.
 5. **Performance work.** Parallelize checks with `std.tasks`, add incremental
    scanning, and avoid whole-file ledger rewrites, guided by real scan/query
    workloads rather than hash micro-optimization.
-6. **Optional Beads port and interface polish.** Port Beads only if Blood is
-   expected to drive the full workflow; otherwise keep Beads Rust-side and
-   document the split. Signatures and stronger acceptance identity remain a
-   deliberate future question, not a silent assumption. Optional artifact
-   attention (for example, a Beads item for stale provenance or displaying
-   proposed artifact outputs in the UI) is future work, not part of the current
-   attention-only contract.
+6. **Interface polish and remaining attention gaps.** The Blood Beads port is
+   complete (six issue kinds including attention-only `artifact-provenance`
+   items, read-only TUI Beads state, and `--bd`), so the remaining interface
+   work is polish rather than a port decision. Signatures and stronger
+   acceptance identity remain a deliberate future question, not a silent
+   assumption. Displaying proposed artifact outputs in the UI is future work,
+   not part of the current attention-only contract.

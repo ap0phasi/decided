@@ -9,9 +9,10 @@ use std::fmt;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+use decided::artifact::ArtifactResult;
 use decided::beads::{
     sync_beads, BdAdapter, BeadError, BeadIssue, BeadIssueKind, BeadIssueResult, BeadKey,
-    BeadSyncOptions, METADATA_CHECK_NAME, METADATA_PROOF_RESULT,
+    BeadSyncOptions, METADATA_ARTIFACT_RESULT, METADATA_CHECK_NAME, METADATA_PROOF_RESULT,
 };
 use decided::proof::ProofResult;
 use decided::status::Status;
@@ -273,6 +274,46 @@ pub fn issues_from_check_report(report: &CheckReport) -> Vec<BeadIssue> {
             }
         }
 
+        for artifact in &note.artifacts {
+            if artifact.result == ArtifactResult::Current {
+                continue;
+            }
+            let key = BeadKey::for_artifact(note.note_id.clone(), artifact.name.clone());
+            if seen.insert(key.clone()) {
+                let detail = artifact.detail.as_deref().unwrap_or("no detail recorded");
+                let description = format!(
+                    "Artifact provenance for `{}` on note `{}` is {} (not CURRENT).\n\nStatus: {}\n\n- note `{}`\n- artifact `{}`\n- result `{}`\n- detail: {}\n\nArtifact freshness is attention only: it does not change decision status or acceptance. Re-record provenance with `wiki artifact record {} --name {}` (or `decided artifact record` for the Blood CLI). Do not hand-edit artifact locks or artifact ledger files; regenerate them through the record command.\n",
+                    artifact.name,
+                    note.note_id,
+                    artifact.result,
+                    note.status,
+                    note.note_id,
+                    artifact.name,
+                    artifact.result,
+                    detail,
+                    note.note_id,
+                    artifact.name
+                );
+                issues.push(
+                    BeadIssue::new(
+                        key,
+                        format!(
+                            "Artifact provenance: {} {} ({})",
+                            note.note_id,
+                            artifact.name,
+                            artifact.result.as_str()
+                        ),
+                        description,
+                    )
+                    .with_issue_type("task")
+                    .with_human_acceptance_gate(false)
+                    .with_provisional(note.status == Status::Provisional)
+                    .with_label("decided")
+                    .with_metadata(METADATA_ARTIFACT_RESULT, artifact.result.as_str()),
+                );
+            }
+        }
+
         if note.status == Status::Suspect {
             let key = BeadKey::new(note.note_id.clone(), BeadIssueKind::SuspectDecision);
             if seen.insert(key.clone()) {
@@ -389,4 +430,178 @@ where
         dependencies_would_add: sync_report.dependencies_would_add,
         dependencies_skipped_provisional: sync_report.dependencies_skipped_provisional,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::check::{ArtifactReport, NoteCheckReport};
+    use decided::beads::{
+        METADATA_ARTIFACT_NAME, METADATA_DEDUP_KEY, METADATA_ISSUE_KIND, METADATA_NOTE_ID,
+    };
+    use decided::status::BuildMode;
+    use std::collections::BTreeMap;
+
+    fn artifact(name: &str, result: ArtifactResult, detail: Option<&str>) -> ArtifactReport {
+        ArtifactReport {
+            name: name.to_string(),
+            result,
+            detail: detail.map(str::to_string),
+        }
+    }
+
+    fn report(notes: Vec<NoteCheckReport>) -> CheckReport {
+        let statuses: BTreeMap<String, Status> = notes
+            .iter()
+            .map(|note| (note.note_id.clone(), note.status))
+            .collect();
+        CheckReport {
+            command: "check".to_string(),
+            mode: BuildMode::Draft,
+            wiki_dir: "wiki".to_string(),
+            sources: "sources.sql".to_string(),
+            ledger: "ledger.duckdb".to_string(),
+            lock_file: "acceptance-locks.json".to_string(),
+            run_timestamp: "2027-01-01T00:00:00Z".to_string(),
+            run_id: "run-1".to_string(),
+            git_commit: "abc123".to_string(),
+            data_snapshot: "snapshot-1".to_string(),
+            notes,
+            statuses,
+            open_decisions: Vec::new(),
+            release_rejected: Vec::new(),
+            check_failures: 0,
+            proved: 0,
+            failed: 0,
+            stale: 0,
+            missing: 0,
+            artifacts: 0,
+            artifacts_current: 0,
+            artifacts_stale: 0,
+            artifacts_unrecorded: 0,
+        }
+    }
+
+    #[test]
+    fn artifact_provenance_maps_stale_and_unrecorded_and_skips_current() {
+        let check = report(vec![
+            NoteCheckReport {
+                note_id: "evidence".to_string(),
+                status: Status::Ok,
+                queries: Vec::new(),
+                proofs: Vec::new(),
+                artifacts: vec![
+                    artifact(
+                        "chart",
+                        ArtifactResult::Stale,
+                        Some("artifact inputs or note changed since recording"),
+                    ),
+                    artifact("fresh", ArtifactResult::Current, None),
+                    artifact("diagram", ArtifactResult::Unrecorded, None),
+                ],
+            },
+            NoteCheckReport {
+                note_id: "pilot".to_string(),
+                status: Status::Provisional,
+                queries: Vec::new(),
+                proofs: Vec::new(),
+                artifacts: vec![artifact("plot", ArtifactResult::Stale, None)],
+            },
+        ]);
+
+        let issues = issues_from_check_report(&check);
+        let keys: Vec<String> = issues.iter().map(|issue| issue.key.dedup_key()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "evidence:artifact-provenance:chart",
+                "evidence:artifact-provenance:diagram",
+                "pilot:artifact-provenance:plot",
+            ]
+        );
+        assert!(!issues
+            .iter()
+            .any(|issue| issue.key.artifact_name.as_deref() == Some("fresh")));
+
+        let chart_key = BeadKey::for_artifact("evidence", "chart");
+        let chart = issues
+            .iter()
+            .find(|issue| issue.key == chart_key)
+            .expect("stale artifact issue");
+        assert_eq!(chart.title, "Artifact provenance: evidence chart (STALE)");
+        assert_eq!(chart.issue_type, "task");
+        assert!(!chart.human_acceptance_gate);
+        assert!(!chart.provisional);
+        assert_eq!(chart.labels, vec!["decided".to_string()]);
+        let metadata = chart.metadata();
+        assert_eq!(
+            metadata.get(METADATA_NOTE_ID).map(String::as_str),
+            Some("evidence")
+        );
+        assert_eq!(
+            metadata.get(METADATA_ISSUE_KIND).map(String::as_str),
+            Some("artifact-provenance")
+        );
+        assert_eq!(
+            metadata.get(METADATA_DEDUP_KEY).map(String::as_str),
+            Some("evidence:artifact-provenance:chart")
+        );
+        assert_eq!(
+            metadata.get(METADATA_ARTIFACT_NAME).map(String::as_str),
+            Some("chart")
+        );
+        assert_eq!(
+            metadata.get(METADATA_ARTIFACT_RESULT).map(String::as_str),
+            Some("STALE")
+        );
+        assert!(chart.description.contains(
+            "Artifact provenance for `chart` on note `evidence` is STALE (not CURRENT)."
+        ));
+        assert!(chart.description.contains("Status: OK"));
+        assert!(chart
+            .description
+            .contains("detail: artifact inputs or note changed since recording"));
+        assert!(chart.description.contains("attention only"));
+        assert!(chart
+            .description
+            .contains("does not change decision status or acceptance"));
+        assert!(chart
+            .description
+            .contains("wiki artifact record evidence --name chart"));
+        assert!(chart.description.contains("decided artifact record"));
+        assert!(chart
+            .description
+            .contains("Do not hand-edit artifact locks or artifact ledger files"));
+
+        let diagram = issues
+            .iter()
+            .find(|issue| issue.key == BeadKey::for_artifact("evidence", "diagram"))
+            .expect("unrecorded artifact issue");
+        assert_eq!(
+            diagram.title,
+            "Artifact provenance: evidence diagram (UNRECORDED)"
+        );
+        assert!(diagram.description.contains("detail: no detail recorded"));
+        assert_eq!(
+            diagram
+                .metadata()
+                .get(METADATA_ARTIFACT_RESULT)
+                .map(String::as_str),
+            Some("UNRECORDED")
+        );
+        assert!(!diagram.provisional);
+
+        let plot = issues
+            .iter()
+            .find(|issue| issue.key == BeadKey::for_artifact("pilot", "plot"))
+            .expect("provisional artifact issue");
+        assert_eq!(plot.title, "Artifact provenance: pilot plot (STALE)");
+        assert!(plot.provisional);
+        assert!(!plot.human_acceptance_gate);
+        assert!(plot.description.contains("Status: PROVISIONAL"));
+        assert!(plot.description.contains("detail: no detail recorded"));
+        assert!(plot
+            .description
+            .contains("wiki artifact record pilot --name plot"));
+    }
 }

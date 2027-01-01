@@ -1,0 +1,1102 @@
+namespace decided
+
+priv struct CheckArgs {
+    root: str,
+    wiki_dir: str,
+    sources: str,
+    ledger: str,
+    lock_file: str,
+    artifact_lock_file: str,
+    scan_root: str,
+    as_of: Option<str>,
+    mode: decided.BuildMode,
+    json: bool,
+}
+
+priv struct AcceptArgs {
+    note_id: str,
+    root: str,
+    wiki_dir: str,
+    lock_file: str,
+    scan_root: str,
+    as_of: Option<str>,
+    accepted_by: Option<str>,
+    json: bool,
+}
+
+priv struct ArtifactArgs {
+    root: str,
+    wiki_dir: str,
+    scan_root: str,
+    output: str,
+    artifact_root: str,
+}
+
+priv struct RecordArgs {
+    note_id: str,
+    artifact_name: Option<str>,
+    root: str,
+    wiki_dir: str,
+    ledger: str,
+    lock_file: str,
+    artifact_lock_file: str,
+    recorded_by: Option<str>,
+    json: bool,
+}
+
+priv struct BeadsSyncArgs {
+    root: str,
+    wiki_dir: str,
+    sources: str,
+    ledger: str,
+    lock_file: str,
+    artifact_lock_file: str,
+    scan_root: str,
+    as_of: Option<str>,
+    bd_binary: str,
+    bd_set: bool,
+    dry_run: bool,
+    json: bool,
+}
+
+pub struct BeadsSyncReport {
+    pub command: str,
+    pub dry_run: bool,
+    pub wiki_dir: str,
+    pub sources: str,
+    pub ledger: str,
+    pub check_failures: u64,
+    pub issues: Vec<decided.BeadIssueResult>,
+    pub created: u64,
+    pub updated: u64,
+    pub reopened: u64,
+    pub unchanged: u64,
+    pub would_create: u64,
+    pub would_update: u64,
+    pub would_reopen: u64,
+    pub dependencies_added: u64,
+    pub dependencies_already_present: u64,
+    pub dependencies_would_add: u64,
+    pub dependencies_skipped_provisional: u64,
+}
+
+priv fn cli_usage() -> str {
+    r#"decided - Decided wiki checks and generated artifacts (Blood)
+
+Usage:
+  decided check [--draft|--release] [--json] [--root <dir>] [--wiki-dir <dir>]
+                [--sources <path>] [--ledger <path>] [--lock-file <path>]
+                [--artifact-lock-file <path>] [--scan <dir>] [--as-of <timestamp>]
+  decided accept <note-id> [--json] [--root <dir>] [--wiki-dir <dir>]
+                 [--sources <path>] [--scan <dir>] [--lock-file <path>]
+                 [--as-of <timestamp>] [--accepted-by <name>]
+  decided artifact record <note-id> [--name <name>] [--json] [--root <dir>]
+                          [--wiki-dir <dir>] [--ledger <path>]
+                          [--lock-file <path>] [--artifact-lock-file <path>]
+                          [--recorded-by <name>]
+  decided manifest [--root <dir>] [--wiki-dir <dir>] [--sources <path>]
+                   [--scan <dir>] [--output <path>] [--artifact-root <dir>]
+  decided graph [same options as manifest]
+  decided beads sync [--dry-run] [--json] [--root <dir>] [--wiki-dir <dir>]
+                     [--sources <path>] [--ledger <path>] [--lock-file <path>]
+                     [--artifact-lock-file <path>] [--scan <dir>]
+                     [--as-of <timestamp>] [--bd <path>]
+  decided --help | -h | help
+  decided --version
+
+Options:
+  --root <dir>          repository/root directory (default: .)
+  --wiki-dir <dir>      wiki note directory relative to root (default: wiki)
+  --sources <path>      source declarations relative to root (default: sources.sql)
+  --ledger <path>       JSONL ledger relative to root
+                        (default: plans/decided-mvp/build/ledger.jsonl)
+  --lock-file <path>    acceptance lock file relative to root
+                        (default: plans/decided-mvp/build/acceptance-locks.json)
+  --artifact-lock-file <path>
+                        artifact lock file relative to root
+                        (default: artifact-locks.json beside the acceptance lock file)
+  --scan <dir>          source scan root relative to root (default: root)
+  --as-of <timestamp>   fixed timestamp for SQL $as_of substitution
+  --accepted-by <name>  override the acceptance actor recorded in the lock metadata
+  --name <name>         record only this artifact block (default: all blocks on the note)
+  --recorded-by <name>  override the recorder name for artifact provenance
+  --output <path>       artifact output path (manifest/graph)
+  --artifact-root <dir> artifact directory for default output
+                        (default: plans/decided-mvp/build)
+  --dry-run             beads sync: report planned actions without mutating Beads
+  --bd <path>           beads sync: `bd` binary (default: DECIDED_BD_BIN or bd)
+
+Exit codes:
+  0  success
+  1  check failure, release-rejected provisional decision, or error
+  2  usage error
+"#
+}
+
+priv fn cli_normalize_args(raw: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for arg in raw {
+        let split_done = false
+        if arg.starts_with("--") {
+            let n = arg.len()
+            for j in 2..n {
+                if arg.byte(j) == 61 {
+                    let name = arg[0..j].clone()
+                    let value = arg[j + 1..n].clone()
+                    out.push(name)
+                    out.push(value)
+                    split_done = true
+                    break
+                }
+            }
+        }
+        if !split_done {
+            out.push(arg.clone())
+        }
+    }
+    out
+}
+
+priv fn cli_has_help(args: Vec<str>) -> bool {
+    for arg in args {
+        if arg == "-h" || arg == "--help" {
+            return true
+        }
+    }
+    false
+}
+
+priv fn cli_parse_check(args: Vec<str>) -> Result<CheckArgs, str> {
+    let root = "."
+    let wiki_dir = "wiki"
+    let sources = "sources.sql"
+    let ledger = "plans/decided-mvp/build/ledger.jsonl"
+    let lock_file = ""
+    let artifact_lock_file = ""
+    let scan_root = ""
+    let as_of: Option<str> = .None
+    let saw_draft = false
+    let saw_release = false
+    let json = false
+    let i: u64 = 0
+    let n = args.len()
+    while i < n {
+        let arg = args[i].clone()
+        if arg == "--json" {
+            json = true
+            i += 1
+        } else if arg == "--draft" {
+            if saw_release {
+                return Result.Err("`--draft` and `--release` cannot be combined")
+            }
+            saw_draft = true
+            i += 1
+        } else if arg == "--release" {
+            if saw_draft {
+                return Result.Err("`--draft` and `--release` cannot be combined")
+            }
+            saw_release = true
+            i += 1
+        } else if arg == "--root" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--root`")
+            }
+            root = args[i + 1].clone()
+            i += 2
+        } else if arg == "--wiki-dir" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--wiki-dir`")
+            }
+            wiki_dir = args[i + 1].clone()
+            i += 2
+        } else if arg == "--sources" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--sources`")
+            }
+            sources = args[i + 1].clone()
+            i += 2
+        } else if arg == "--ledger" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--ledger`")
+            }
+            ledger = args[i + 1].clone()
+            i += 2
+        } else if arg == "--lock-file" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--lock-file`")
+            }
+            lock_file = args[i + 1].clone()
+            i += 2
+        } else if arg == "--artifact-lock-file" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--artifact-lock-file`")
+            }
+            artifact_lock_file = args[i + 1].clone()
+            i += 2
+        } else if arg == "--scan" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--scan`")
+            }
+            scan_root = args[i + 1].clone()
+            i += 2
+        } else if arg == "--as-of" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--as-of`")
+            }
+            as_of = .Some(args[i + 1].clone())
+            i += 2
+        } else if arg.starts_with("--") {
+            return Result.Err("unknown check option `$arg`")
+        } else {
+            return Result.Err("unexpected argument `$arg`")
+        }
+    }
+    let mode = if saw_release { decided.BuildMode.Release } else { decided.BuildMode.Draft }
+    Result.Ok(CheckArgs {
+        root,
+        wiki_dir,
+        sources,
+        ledger,
+        lock_file,
+        artifact_lock_file,
+        scan_root,
+        as_of,
+        mode,
+        json,
+    })
+}
+
+priv fn cli_parse_accept(args: Vec<str>) -> Result<AcceptArgs, str> {
+    let note_id = ""
+    let root = "."
+    let wiki_dir = "wiki"
+    let lock_file = ""
+    let scan_root = ""
+    let as_of: Option<str> = .None
+    let accepted_by: Option<str> = .None
+    let json = false
+    let i: u64 = 0
+    let n = args.len()
+    while i < n {
+        let arg = args[i].clone()
+        if arg == "--json" {
+            json = true
+            i += 1
+        } else if arg == "--root" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--root`")
+            }
+            root = args[i + 1].clone()
+            i += 2
+        } else if arg == "--wiki-dir" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--wiki-dir`")
+            }
+            wiki_dir = args[i + 1].clone()
+            i += 2
+        } else if arg == "--sources" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--sources`")
+            }
+            i += 2
+        } else if arg == "--scan" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--scan`")
+            }
+            scan_root = args[i + 1].clone()
+            i += 2
+        } else if arg == "--lock-file" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--lock-file`")
+            }
+            lock_file = args[i + 1].clone()
+            i += 2
+        } else if arg == "--as-of" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--as-of`")
+            }
+            as_of = .Some(args[i + 1].clone())
+            i += 2
+        } else if arg == "--accepted-by" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--accepted-by`")
+            }
+            accepted_by = .Some(args[i + 1].clone())
+            i += 2
+        } else if arg.starts_with("--") {
+            return Result.Err("unknown accept option `$arg`")
+        } else if note_id.len() == 0 {
+            note_id = arg.clone()
+            i += 1
+        } else {
+            return Result.Err("unexpected argument `$arg`")
+        }
+    }
+    if note_id.len() == 0 {
+        return Result.Err("missing note id")
+    }
+    Result.Ok(AcceptArgs {
+        note_id,
+        root,
+        wiki_dir,
+        lock_file,
+        scan_root,
+        as_of,
+        accepted_by,
+        json,
+    })
+}
+
+priv fn cli_parse_record(args: Vec<str>) -> Result<RecordArgs, str> {
+    let note_id = ""
+    let artifact_name: Option<str> = .None
+    let root = "."
+    let wiki_dir = "wiki"
+    let ledger = "plans/decided-mvp/build/ledger.jsonl"
+    let lock_file = ""
+    let artifact_lock_file = ""
+    let recorded_by: Option<str> = .None
+    let json = false
+    let i: u64 = 0
+    let n = args.len()
+    while i < n {
+        let arg = args[i].clone()
+        if arg == "--json" {
+            json = true
+            i += 1
+        } else if arg == "--root" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--root`")
+            }
+            root = args[i + 1].clone()
+            i += 2
+        } else if arg == "--wiki-dir" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--wiki-dir`")
+            }
+            wiki_dir = args[i + 1].clone()
+            i += 2
+        } else if arg == "--ledger" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--ledger`")
+            }
+            ledger = args[i + 1].clone()
+            i += 2
+        } else if arg == "--lock-file" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--lock-file`")
+            }
+            lock_file = args[i + 1].clone()
+            i += 2
+        } else if arg == "--artifact-lock-file" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--artifact-lock-file`")
+            }
+            artifact_lock_file = args[i + 1].clone()
+            i += 2
+        } else if arg == "--name" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--name`")
+            }
+            artifact_name = .Some(args[i + 1].clone())
+            i += 2
+        } else if arg == "--recorded-by" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--recorded-by`")
+            }
+            recorded_by = .Some(args[i + 1].clone())
+            i += 2
+        } else if arg.starts_with("--") {
+            return Result.Err("unknown artifact record option `$arg`")
+        } else if note_id.len() == 0 {
+            note_id = arg.clone()
+            i += 1
+        } else {
+            return Result.Err("unexpected argument `$arg`")
+        }
+    }
+    if note_id.len() == 0 {
+        return Result.Err("missing note id")
+    }
+    Result.Ok(RecordArgs {
+        note_id,
+        artifact_name,
+        root,
+        wiki_dir,
+        ledger,
+        lock_file,
+        artifact_lock_file,
+        recorded_by,
+        json,
+    })
+}
+
+priv fn cli_parse_artifact(args: Vec<str>, command: str) -> Result<ArtifactArgs, str> {
+    let root = "."
+    let wiki_dir = "wiki"
+    let scan_root = ""
+    let output = ""
+    let artifact_root = ""
+    let i: u64 = 0
+    let n = args.len()
+    while i < n {
+        let arg = args[i].clone()
+        if arg == "--root" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--root`")
+            }
+            root = args[i + 1].clone()
+            i += 2
+        } else if arg == "--wiki-dir" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--wiki-dir`")
+            }
+            wiki_dir = args[i + 1].clone()
+            i += 2
+        } else if arg == "--sources" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--sources`")
+            }
+            i += 2
+        } else if arg == "--scan" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--scan`")
+            }
+            scan_root = args[i + 1].clone()
+            i += 2
+        } else if arg == "--output" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--output`")
+            }
+            output = args[i + 1].clone()
+            i += 2
+        } else if arg == "--artifact-root" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--artifact-root`")
+            }
+            artifact_root = args[i + 1].clone()
+            i += 2
+        } else if arg.starts_with("--") {
+            return Result.Err("unknown $command option `$arg`")
+        } else {
+            return Result.Err("unexpected argument `$arg`")
+        }
+    }
+    Result.Ok(ArtifactArgs { root, wiki_dir, scan_root, output, artifact_root })
+}
+
+priv fn cli_parse_beads(args: Vec<str>) -> Result<BeadsSyncArgs, str> {
+    let root = "."
+    let wiki_dir = "wiki"
+    let sources = "sources.sql"
+    let ledger = "plans/decided-mvp/build/ledger.jsonl"
+    let lock_file = ""
+    let artifact_lock_file = ""
+    let scan_root = ""
+    let as_of: Option<str> = .None
+    let bd_binary = "bd"
+    let bd_set = false
+    let dry_run = false
+    let json = false
+    let i: u64 = 0
+    let n = args.len()
+    while i < n {
+        let arg = args[i].clone()
+        if arg == "--json" {
+            json = true
+            i += 1
+        } else if arg == "--dry-run" {
+            dry_run = true
+            i += 1
+        } else if arg == "--root" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--root`")
+            }
+            root = args[i + 1].clone()
+            i += 2
+        } else if arg == "--wiki-dir" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--wiki-dir`")
+            }
+            wiki_dir = args[i + 1].clone()
+            i += 2
+        } else if arg == "--sources" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--sources`")
+            }
+            sources = args[i + 1].clone()
+            i += 2
+        } else if arg == "--ledger" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--ledger`")
+            }
+            ledger = args[i + 1].clone()
+            i += 2
+        } else if arg == "--lock-file" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--lock-file`")
+            }
+            lock_file = args[i + 1].clone()
+            i += 2
+        } else if arg == "--artifact-lock-file" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--artifact-lock-file`")
+            }
+            artifact_lock_file = args[i + 1].clone()
+            i += 2
+        } else if arg == "--scan" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--scan`")
+            }
+            scan_root = args[i + 1].clone()
+            i += 2
+        } else if arg == "--as-of" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--as-of`")
+            }
+            as_of = .Some(args[i + 1].clone())
+            i += 2
+        } else if arg == "--bd" {
+            if i + 1 >= n {
+                return Result.Err("missing value for `--bd`")
+            }
+            bd_binary = args[i + 1].clone()
+            bd_set = true
+            i += 2
+        } else if arg.starts_with("--") {
+            return Result.Err("unknown beads sync option `$arg`")
+        } else {
+            return Result.Err("unexpected argument `$arg`")
+        }
+    }
+    Result.Ok(BeadsSyncArgs {
+        root,
+        wiki_dir,
+        sources,
+        ledger,
+        lock_file,
+        artifact_lock_file,
+        scan_root,
+        as_of,
+        bd_binary,
+        bd_set,
+        dry_run,
+        json,
+    })
+}
+
+priv fn cli_resolve(root: str, path: str) -> str {
+    if std.path.is_abs(path) {
+        return path.clone()
+    }
+    if root.len() == 0 || root == "." {
+        return path.clone()
+    }
+    std.path.join(root, path)
+}
+
+priv fn cli_report_error(e: decided.Error) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("error: ${decided.Error.describe(e)}")
+}
+
+priv fn cli_write_text_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent_opt = std.path.parent_view(path)
+    if parent_opt is .Some(parent_view) {
+        let parent = parent_view.to_owned()
+        if parent.len() > 0 && parent != "." {
+            std.sys.Fs.make_dir_all(parent)?
+        }
+    }
+    std.sys.write_text(path, text)?
+}
+
+priv fn cli_artifact_path(root: str, output: str, artifact_root: str, file_name: str) -> str {
+    if output.len() > 0 {
+        return cli_resolve(root, output)
+    }
+    let artifact_dir = if artifact_root.len() > 0 {
+        cli_resolve(root, artifact_root)
+    } else {
+        cli_resolve(root, decided.DEFAULT_ARTIFACT_ROOT)
+    }
+    std.path.join(artifact_dir, file_name)
+}
+
+priv fn cli_parse_error(message: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.eprintln("decided: $message")
+    std.sys.Stdio.write_err_bytes(cli_usage())?
+}
+
+priv fn cli_run_check(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let parsed = match cli_parse_check(args) {
+        .Ok(value) => value,
+        .Err(message) => {
+            cli_parse_error(message)?
+            return 2
+        },
+    }
+    let options = decided.CheckOptions {
+        wiki_dir: parsed.wiki_dir.clone(),
+        sources: parsed.sources.clone(),
+        ledger: parsed.ledger.clone(),
+        lock_file: parsed.lock_file.clone(),
+        artifact_lock_file: parsed.artifact_lock_file.clone(),
+        root: parsed.root.clone(),
+        scan_root: parsed.scan_root.clone(),
+        mode: parsed.mode,
+        as_of: parsed.as_of.clone(),
+    }
+    let report = match try { decided.check(options)? } {
+        .Ok(found) => found,
+        .Err(e) => {
+            cli_report_error(e)
+            return 1
+        },
+    }
+    let code = report.exit_code()
+    let rendered = if parsed.json {
+        report.render_json()
+    } else {
+        report.render_human()
+    }
+    std.sys.Stdio.write_out(rendered)?
+    code
+}
+
+priv fn cli_run_accept(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let parsed = match cli_parse_accept(args) {
+        .Ok(value) => value,
+        .Err(message) => {
+            cli_parse_error(message)?
+            return 2
+        },
+    }
+    let options = decided.AcceptOptions {
+        note_id: parsed.note_id.clone(),
+        wiki_dir: parsed.wiki_dir.clone(),
+        lock_file: parsed.lock_file.clone(),
+        root: parsed.root.clone(),
+        scan_root: parsed.scan_root.clone(),
+        as_of: parsed.as_of.clone(),
+        accepted_by: parsed.accepted_by.clone(),
+    }
+    let report = match try { decided.accept(options)? } {
+        .Ok(found) => found,
+        .Err(e) => {
+            cli_report_error(e)
+            return 1
+        },
+    }
+    let rendered = if parsed.json {
+        report.render_json()
+    } else {
+        report.render_human()
+    }
+    std.sys.Stdio.write_out(rendered)?
+    0
+}
+
+priv fn cli_run_record(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let parsed = match cli_parse_record(args) {
+        .Ok(value) => value,
+        .Err(message) => {
+            cli_parse_error(message)?
+            return 2
+        },
+    }
+    let options = decided.RecordOptions {
+        note_id: parsed.note_id.clone(),
+        artifact_name: parsed.artifact_name.clone(),
+        wiki_dir: parsed.wiki_dir.clone(),
+        ledger: parsed.ledger.clone(),
+        lock_file: parsed.lock_file.clone(),
+        artifact_lock_file: parsed.artifact_lock_file.clone(),
+        root: parsed.root.clone(),
+        recorded_by: parsed.recorded_by.clone(),
+    }
+    let report = match try { decided.record_artifacts(options)? } {
+        .Ok(found) => found,
+        .Err(e) => {
+            cli_report_error(e)
+            return 1
+        },
+    }
+    let rendered = if parsed.json {
+        report.render_json()
+    } else {
+        report.render_human()
+    }
+    std.sys.Stdio.write_out(rendered)?
+    0
+}
+
+priv fn cli_run_artifact(
+    args: Vec<str>,
+    command: str,
+    is_graph: bool,
+) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let parsed = match cli_parse_artifact(args, command) {
+        .Ok(value) => value,
+        .Err(message) => {
+            cli_parse_error(message)?
+            return 2
+        },
+    }
+    let root = parsed.root.clone()
+    let wiki_path = cli_resolve(root, parsed.wiki_dir)
+    let scan_path = if parsed.scan_root.len() == 0 {
+        root.clone()
+    } else {
+        cli_resolve(root, parsed.scan_root)
+    }
+    let wiki = match try { decided.load_wiki(wiki_path)? } {
+        .Ok(found) => found,
+        .Err(e) => {
+            cli_report_error(e)
+            return 1
+        },
+    }
+    match try { decided.validate_wiki(wiki)? } {
+        .Ok(_) => {},
+        .Err(e) => {
+            cli_report_error(e)
+            return 1
+        },
+    }
+    let scan = match try { decided.scan_sources(scan_path)? } {
+        .Ok(found) => found,
+        .Err(e) => {
+            cli_report_error(e)
+            return 1
+        },
+    }
+    match try { decided.validate_sites(wiki, scan)? } {
+        .Ok(_) => {},
+        .Err(e) => {
+            cli_report_error(e)
+            return 1
+        },
+    }
+    let json = if is_graph {
+        decided.graph_json(wiki, scan)
+    } else {
+        decided.manifest_json(scan)
+    }
+    let file_name = if is_graph { "graph.json" } else { "manifest.json" }
+    let output_path = cli_artifact_path(root, parsed.output, parsed.artifact_root, file_name)
+    cli_write_text_file(output_path, json)?
+    std.sys.Stdio.write_out("$output_path\n")?
+    0
+}
+
+priv fn cli_run_manifest(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    cli_run_artifact(args, "manifest", false)?
+}
+
+priv fn cli_run_graph(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    cli_run_artifact(args, "graph", true)?
+}
+
+priv fn cli_beads_write_key(mut w: std.json.Writer, key: decided.BeadKey) {
+    w.begin_object()
+    w.field_str("note_id", key.note_id.clone())
+    w.field_str("issue_kind", decided.BeadIssueKind.as_str(key.issue_kind))
+    if key.check_name is .Some(name) {
+        w.field_str("check_name", name.clone())
+    }
+    if key.artifact_name is .Some(name) {
+        w.field_str("artifact_name", name.clone())
+    }
+    w.end_object()
+}
+
+priv fn cli_beads_write_dependency(
+    mut w: std.json.Writer,
+    dependency: decided.BeadDependencyResult,
+) {
+    w.begin_object()
+    w.key("blocker_key")
+    cli_beads_write_key(mut w, dependency.blocker_key.clone())
+    if dependency.blocker_bead_id is .Some(id) {
+        w.field_str("blocker_bead_id", id.clone())
+    } else {
+        w.field_null("blocker_bead_id")
+    }
+    w.field_str("action", decided.DependencyAction.as_str(dependency.action))
+    w.end_object()
+}
+
+priv fn cli_beads_write_issue(mut w: std.json.Writer, issue: decided.BeadIssueResult) {
+    w.begin_object()
+    w.key("key")
+    cli_beads_write_key(mut w, issue.key.clone())
+    if issue.bead_id is .Some(id) {
+        w.field_str("bead_id", id.clone())
+    } else {
+        w.field_null("bead_id")
+    }
+    w.field_str("action", decided.BeadAction.as_str(issue.action))
+    w.key("dependencies")
+    w.begin_array()
+    for dependency in issue.dependencies {
+        cli_beads_write_dependency(mut w, dependency)
+    }
+    w.end_array()
+    w.end_object()
+}
+
+pub fn BeadsSyncReport.render_human(report: BeadsSyncReport) -> str {
+    let out = "decided beads sync ("
+    if report.dry_run {
+        out.push("dry-run")
+    } else {
+        out.push("apply")
+    }
+    out.push(")\nwiki_dir: ")
+    out.push(report.wiki_dir.clone())
+    out.push("\nsources: ")
+    out.push(report.sources.clone())
+    out.push("\nledger: ")
+    out.push(report.ledger.clone())
+    out.push("\n")
+    for issue in report.issues {
+        let bead = "-".clone()
+        if issue.bead_id is .Some(id) {
+            bead = id.clone()
+        }
+        out.push("issue ")
+        out.push(issue.key.dedup_key())
+        out.push(": ")
+        out.push(decided.BeadAction.as_str(issue.action))
+        out.push(" bead=")
+        out.push(bead)
+        out.push("\n")
+        for dependency in issue.dependencies {
+            let blocker = "-".clone()
+            if dependency.blocker_bead_id is .Some(id) {
+                blocker = id.clone()
+            }
+            out.push("  dependency ")
+            out.push(issue.key.dedup_key())
+            out.push(" blocked-by ")
+            out.push(dependency.blocker_key.dedup_key())
+            out.push(" (")
+            out.push(decided.DependencyAction.as_str(dependency.action))
+            out.push(", bead=")
+            out.push(blocker)
+            out.push(")\n")
+        }
+    }
+    out.push("summary: issues=")
+    std.text.push_u64(mut out, report.issues.len())
+    out.push(" created=")
+    std.text.push_u64(mut out, report.created)
+    out.push(" updated=")
+    std.text.push_u64(mut out, report.updated)
+    out.push(" reopened=")
+    std.text.push_u64(mut out, report.reopened)
+    out.push(" unchanged=")
+    std.text.push_u64(mut out, report.unchanged)
+    out.push(" would_create=")
+    std.text.push_u64(mut out, report.would_create)
+    out.push(" would_update=")
+    std.text.push_u64(mut out, report.would_update)
+    out.push(" would_reopen=")
+    std.text.push_u64(mut out, report.would_reopen)
+    out.push(" dependencies_added=")
+    std.text.push_u64(mut out, report.dependencies_added)
+    out.push(" dependencies_already_present=")
+    std.text.push_u64(mut out, report.dependencies_already_present)
+    out.push(" dependencies_would_add=")
+    std.text.push_u64(mut out, report.dependencies_would_add)
+    out.push(" dependencies_skipped_provisional=")
+    std.text.push_u64(mut out, report.dependencies_skipped_provisional)
+    out.push("\n")
+    out
+}
+
+pub fn BeadsSyncReport.render_json(report: BeadsSyncReport) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("command", report.command.clone())
+    w.field_bool("dry_run", report.dry_run)
+    w.field_str("wiki_dir", report.wiki_dir.clone())
+    w.field_str("sources", report.sources.clone())
+    w.field_str("ledger", report.ledger.clone())
+    w.field_u64("check_failures", report.check_failures)
+    w.key("issues")
+    w.begin_array()
+    for issue in report.issues {
+        cli_beads_write_issue(mut w, issue)
+    }
+    w.end_array()
+    w.field_u64("created", report.created)
+    w.field_u64("updated", report.updated)
+    w.field_u64("reopened", report.reopened)
+    w.field_u64("unchanged", report.unchanged)
+    w.field_u64("would_create", report.would_create)
+    w.field_u64("would_update", report.would_update)
+    w.field_u64("would_reopen", report.would_reopen)
+    w.field_u64("dependencies_added", report.dependencies_added)
+    w.field_u64("dependencies_already_present", report.dependencies_already_present)
+    w.field_u64("dependencies_would_add", report.dependencies_would_add)
+    w.field_u64("dependencies_skipped_provisional", report.dependencies_skipped_provisional)
+    w.end_object()
+    let raw = w.finish()
+    let pretty = std.json.format_pretty(raw) ?? raw
+    pretty.push("\n")
+    pretty
+}
+
+priv fn cli_run_beads(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let parsed = match cli_parse_beads(args) {
+        .Ok(value) => value,
+        .Err(message) => {
+            cli_parse_error(message)?
+            return 2
+        },
+    }
+    let bd_binary = parsed.bd_binary.clone()
+    if !parsed.bd_set {
+        let env_bd = std.sys.Env.var("DECIDED_BD_BIN")
+        if env_bd is .Some(found) {
+            if found.len() > 0 {
+                bd_binary = found.clone()
+            } else {
+                bd_binary = "bd".clone()
+            }
+        } else {
+            bd_binary = "bd".clone()
+        }
+    }
+    let options = decided.CheckOptions {
+        wiki_dir: parsed.wiki_dir.clone(),
+        sources: parsed.sources.clone(),
+        ledger: parsed.ledger.clone(),
+        lock_file: parsed.lock_file.clone(),
+        artifact_lock_file: parsed.artifact_lock_file.clone(),
+        root: parsed.root.clone(),
+        scan_root: parsed.scan_root.clone(),
+        mode: decided.BuildMode.Draft,
+        as_of: parsed.as_of.clone(),
+    }
+    let check_report = match try decided.check(options) {
+        .Ok(found) => found,
+        .Err(e) => {
+            cli_report_error(e)
+            return 1
+        },
+    }
+    let issues = decided.issues_from_check_report(check_report)
+    let sync_result = provide { decided.BeadAdapter.Cli(bd_binary.clone(), parsed.root.clone()) } {
+        try decided.sync_beads(
+            issues,
+            decided.BeadSyncOptions { dry_run: parsed.dry_run },
+        )
+    }
+    let sync_report = match sync_result {
+        .Ok(found) => found,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("error: ${decided.BeadError.describe(e)}")
+            return 1
+        },
+    }
+    let report = BeadsSyncReport {
+        command: "beads sync".clone(),
+        dry_run: sync_report.dry_run,
+        wiki_dir: check_report.wiki_dir.clone(),
+        sources: check_report.sources.clone(),
+        ledger: check_report.ledger.clone(),
+        check_failures: check_report.check_failures,
+        issues: sync_report.issues.clone(),
+        created: sync_report.created,
+        updated: sync_report.updated,
+        reopened: sync_report.reopened,
+        unchanged: sync_report.unchanged,
+        would_create: sync_report.would_create,
+        would_update: sync_report.would_update,
+        would_reopen: sync_report.would_reopen,
+        dependencies_added: sync_report.dependencies_added,
+        dependencies_already_present: sync_report.dependencies_already_present,
+        dependencies_would_add: sync_report.dependencies_would_add,
+        dependencies_skipped_provisional: sync_report.dependencies_skipped_provisional,
+    }
+    let rendered = if parsed.json {
+        report.render_json()
+    } else {
+        report.render_human()
+    }
+    std.sys.Stdio.write_out(rendered)?
+    0
+}
+
+pub fn run_cli(args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let normalized = cli_normalize_args(args)
+    if normalized.len() == 0 {
+        std.sys.Stdio.write_out(cli_usage())?
+        return 0
+    }
+    let command = normalized[0].clone()
+    if command == "--help" || command == "-h" || command == "help" {
+        std.sys.Stdio.write_out(cli_usage())?
+        return 0
+    }
+    if command == "--version" || command == "-V" {
+        std.sys.Stdio.write_out("decided 0.1.0\n")?
+        return 0
+    }
+    let known = command == "check"
+        || command == "accept"
+        || command == "artifact"
+        || command == "manifest"
+        || command == "graph"
+        || command == "beads"
+    if !known {
+        std.sys.Stdio.eprintln("decided: unknown command `$command`")
+        std.sys.Stdio.write_err_bytes(cli_usage())?
+        return 2
+    }
+    let rest = normalized.slice(1, normalized.len())
+    if cli_has_help(rest) {
+        std.sys.Stdio.write_out(cli_usage())?
+        return 0
+    }
+    if command == "check" {
+        return cli_run_check(rest)?
+    }
+    if command == "accept" {
+        return cli_run_accept(rest)?
+    }
+    if command == "artifact" {
+        if rest.len() == 0 {
+            cli_parse_error("missing artifact subcommand")?
+            return 2
+        }
+        let subcommand = rest[0].clone()
+        if subcommand != "record" {
+            cli_parse_error("unknown artifact subcommand `$subcommand`")?
+            return 2
+        }
+        let record_args = rest.slice(1, rest.len())
+        return cli_run_record(record_args)?
+    }
+    if command == "manifest" {
+        return cli_run_manifest(rest)?
+    }
+    if command == "beads" {
+        if rest.len() == 0 {
+            cli_parse_error("missing beads subcommand")?
+            return 2
+        }
+        let subcommand = rest[0].clone()
+        if subcommand != "sync" {
+            cli_parse_error("unknown beads subcommand `$subcommand`")?
+            return 2
+        }
+        let sync_args = rest.slice(1, rest.len())
+        return cli_run_beads(sync_args)?
+    }
+    cli_run_graph(rest)?
+}

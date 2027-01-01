@@ -44,6 +44,8 @@ blood run decided_cli.main -- artifact record evidence_pilot_chart --root exampl
 blood run decided_cli.main -- check --release --root examples/blood/worked --wiki-dir wiki --sources sources.sql
 blood run decided_cli.main -- manifest --root examples/blood/worked --wiki-dir wiki --sources sources.sql
 blood run decided_cli.main -- graph --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+# Optional Beads preview; requires bd on PATH or --bd/DECIDED_BD_BIN:
+blood run decided_cli.main -- beads sync --dry-run --root examples/blood/worked --wiki-dir wiki --sources sources.sql
 ```
 
 Before acceptance, a draft check shows the notes as `UNACCEPTED`,
@@ -73,6 +75,14 @@ After acceptance:
 
 Draft check exits 0. Release check exits 1 and reports
 `release rejected provisional decisions: contact_time, tank_volume`.
+
+The optional Beads preview requires the external `bd` CLI on `PATH` or via
+`--bd`/`DECIDED_BD_BIN`; `--dry-run` still lists existing Beads to plan but
+never mutates them. With the recorded artifact, `contact_time` derives an
+`open-decision` work item, and `pilot-chart` is `CURRENT`, so it produces no
+`artifact-provenance` item (an unrecorded or stale artifact would add an
+attention-only one). Tests cover the mapping and read-only TUI state with
+in-memory fixtures and a nonexistent `bd` path, not a real Beads run.
 
 ## Generated artifacts
 

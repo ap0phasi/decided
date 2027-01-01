@@ -12,6 +12,20 @@ priv fn tui_write_signature(root: str, notes: Vec<str>) -> () needs { std.sys.Fs
     }
 }
 
+priv fn tui_missing_bd(root: str) -> str {
+    std.path.join(root.clone(), "no-such-bd.exe")
+}
+
+priv fn tui_issue_by_key(issues: Vec<decided.BeadIssue>, dedup: str) -> decided.BeadIssue {
+    for issue in issues.clone() {
+        if issue.key.dedup_key() == dedup {
+            return issue.clone()
+        }
+    }
+    let key = decided.BeadKey.new("missing", decided.BeadIssueKind.OpenDecision)
+    decided.BeadIssue.new(key, "missing", "missing")
+}
+
 priv fn tui_test_config(root: str) -> AppConfig {
     AppConfig {
         root: root.clone(),
@@ -20,6 +34,7 @@ priv fn tui_test_config(root: str) -> AppConfig {
         scan_root: "",
         lock_file: "",
         ledger: "",
+        bd: tui_missing_bd(root.clone()),
         mode: decided.BuildMode.Draft,
     }
 }
@@ -40,6 +55,7 @@ test "normalizes and parses options with worked-example defaults" {
             assert cfg.scan_root == "examples/blood/worked"
             assert cfg.lock_file == "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json"
             assert cfg.ledger == "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl"
+            assert cfg.bd == ""
             assert cfg.mode == decided.BuildMode.Draft
         },
         .Ok(CliAction.Help) => { assert false },
@@ -56,6 +72,8 @@ test "normalizes and parses options with worked-example defaults" {
         "--ledger",
         "out/ledger.jsonl",
         "--lock-file=out/locks.json",
+        "--bd",
+        "custom-bd",
         "--release",
     ])
     match parsed {
@@ -66,6 +84,7 @@ test "normalizes and parses options with worked-example defaults" {
             assert cfg.scan_root == "src"
             assert cfg.ledger == "out/ledger.jsonl"
             assert cfg.lock_file == "out/locks.json"
+            assert cfg.bd == "custom-bd"
             assert cfg.mode == decided.BuildMode.Release
         },
         .Ok(CliAction.Help) => { assert false },
@@ -80,6 +99,7 @@ test "normalizes and parses options with worked-example defaults" {
             assert cfg.scan_root == ""
             assert cfg.lock_file == ""
             assert cfg.ledger == ""
+            assert cfg.bd == ""
             assert cfg.mode == decided.BuildMode.Draft
         },
         .Ok(CliAction.Help) => { assert false },
@@ -96,8 +116,10 @@ test "normalizes and parses options with worked-example defaults" {
     }
     assert parse_args(["--nope"]).is_err()
     assert parse_args(["--root"]).is_err()
+    assert parse_args(["--bd"]).is_err()
     assert parse_args(["--draft", "--release"]).is_err()
     assert parse_args(["extra"]).is_err()
+    assert usage().contains("--bd <path>")
 }
 
 test "draws notes, prose, and selection from a temp fixture" {
@@ -115,6 +137,7 @@ test "draws notes, prose, and selection from a temp fixture" {
             scan_root: "",
             lock_file: "",
             ledger: "",
+            bd: tui_missing_bd(root.clone()),
             mode: decided.BuildMode.Draft,
         }
         let state = load_state(config)
@@ -166,6 +189,7 @@ test "accept action writes the lock and reloads status" {
             scan_root: "",
             lock_file: "",
             ledger: "",
+            bd: tui_missing_bd(root.clone()),
             mode: decided.BuildMode.Draft,
         }
         let state = load_state(config)
@@ -230,6 +254,7 @@ test "missing wiki reports an error and draws an empty report" {
             scan_root: "",
             lock_file: "",
             ledger: "",
+            bd: tui_missing_bd(root.clone()),
             mode: decided.BuildMode.Draft,
         }
         let state = load_state(config)
@@ -290,6 +315,7 @@ command = python chart.py
             scan_root: "",
             lock_file: "",
             ledger: "",
+            bd: tui_missing_bd(root.clone()),
             mode: decided.BuildMode.Draft,
         }
         let state = load_state(config.clone())
@@ -407,6 +433,7 @@ test "default config resolves worked example ancestor from nested cwd" {
             scan_root: "examples/blood/worked",
             lock_file: "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json",
             ledger: "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl",
+            bd: "",
             mode: decided.BuildMode.Draft,
         }
         let resolved = resolve_default_config_from(config.clone(), nested.clone())
@@ -441,6 +468,7 @@ test "default config falls back to standard layout ancestor" {
             scan_root: "examples/blood/worked",
             lock_file: "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json",
             ledger: "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl",
+            bd: "",
             mode: decided.BuildMode.Draft,
         }
         let resolved = resolve_default_config_from(config.clone(), nested.clone())
@@ -475,6 +503,7 @@ test "load_state uses resolved worked example config from nested root" {
             scan_root: "examples/blood/worked",
             lock_file: "examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json",
             ledger: "examples/blood/worked/plans/decided-mvp/build/ledger.jsonl",
+            bd: tui_missing_bd(repo.clone()),
             mode: decided.BuildMode.Draft,
         }
         let resolved = resolve_default_config_from(config, nested)
@@ -484,5 +513,162 @@ test "load_state uses resolved worked example config from nested root" {
         assert state.config.root == repo
         assert state.report.notes.len() == 1
         assert state.report.notes[0].note_id == "only"
+    }
+}
+
+test "resolves bd binary from config env and default" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.unset("DECIDED_BD_BIN")
+        let config = AppConfig {
+            root: ".",
+            wiki_dir: "wiki",
+            sources: "sources.sql",
+            scan_root: "",
+            lock_file: "",
+            ledger: "",
+            bd: "",
+            mode: decided.BuildMode.Draft,
+        }
+        assert resolve_bd_binary(config.clone()) == "bd"
+        std.sys.Env.Test.set("DECIDED_BD_BIN", "env-bd")
+        assert resolve_bd_binary(config.clone()) == "env-bd"
+        let explicit = config.clone()
+        explicit.bd = "config-bd"
+        assert resolve_bd_binary(explicit) == "config-bd"
+        std.sys.Env.Test.set("DECIDED_BD_BIN", "")
+        assert resolve_bd_binary(config) == "bd"
+        std.sys.Env.Test.unset("DECIDED_BD_BIN")
+    }
+}
+
+test "loads read-only beads state with artifact provenance issue and unavailable error" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-tui-beads")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all(std.path.join(root.clone(), "wiki"))?
+        std.sys.write_text(std.path.join(root.clone(), "sources.sql"), "")?
+        std.sys.write_text(
+            std.path.join(root.clone(), "wiki/charted.md"),
+            r#"# Charted
+
+```artifact name=chart
+command = python chart.py
+```
+"#,
+        )?
+        let config = AppConfig {
+            root: root.clone(),
+            wiki_dir: "wiki",
+            sources: "sources.sql",
+            scan_root: "",
+            lock_file: "",
+            ledger: "",
+            bd: tui_missing_bd(root.clone()),
+            mode: decided.BuildMode.Draft,
+        }
+        let state = load_state(config)
+        assert state.report.notes.len() == 1
+        assert state.report.notes[0].note_id == "charted"
+        let found = false
+        for issue in state.beads.issues.clone() {
+            if issue.key.dedup_key() == "charted:artifact-provenance:chart" {
+                found = true
+            }
+        }
+        assert found
+        assert state.beads.plan is .None
+        assert state.beads.existing.len() == 0
+        match state.beads.error.clone() {
+            .Some(error) => assert error.starts_with("bd unavailable:"),
+            .None => assert false,
+        }
+
+        let app = tui.TestApp.new<Msg>(120u16, 40u16)
+        let _ = app.draw { mut v => draw(state, mut v) }
+        assert app.contains("Beads")
+        assert app.contains("charted:artifact-provenance:chart")
+        assert app.contains("bd unavailable:")
+        assert app.contains("artifact chart: UNRECORDED")
+
+        let action = update(mut state, Msg.Reload)
+        assert action == tui.Action.Redraw
+        assert state.message == "reloaded"
+        let found_after = false
+        for issue in state.beads.issues.clone() {
+            if issue.key.dedup_key() == "charted:artifact-provenance:chart" {
+                found_after = true
+            }
+        }
+        assert found_after
+        assert state.beads.error is .Some
+    }
+}
+
+test "beads plan display shows existing bead status and planned actions" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("decided-tui-beads-plan")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.r#test.TempDir.path(tmp)
+        std.sys.Fs.make_dir_all(std.path.join(root.clone(), "wiki"))?
+        std.sys.write_text(std.path.join(root.clone(), "sources.sql"), "")?
+        std.sys.write_text(
+            std.path.join(root.clone(), "wiki/charted.md"),
+            r#"# Charted
+
+```artifact name=chart
+command = python chart.py
+```
+
+```artifact name=table
+command = python table.py
+```
+
+```artifact name=graph
+command = python graph.py
+```
+"#,
+        )?
+        let config = AppConfig {
+            root: root.clone(),
+            wiki_dir: "wiki",
+            sources: "sources.sql",
+            scan_root: "",
+            lock_file: "",
+            ledger: "",
+            bd: tui_missing_bd(root.clone()),
+            mode: decided.BuildMode.Draft,
+        }
+        let state = load_state(config)
+        let issues = decided.issues_from_check_report(state.report.clone())
+        let chart_issue = tui_issue_by_key(issues.clone(), "charted:artifact-provenance:chart")
+        let table_issue = tui_issue_by_key(issues.clone(), "charted:artifact-provenance:table")
+        let open_record = decided.BeadRecord.from_issue("bead-chart", chart_issue.clone())
+        open_record.title = "old chart title"
+        let closed_record = decided.BeadRecord.from_issue("bead-table", table_issue.clone())
+        closed_record.status = "closed"
+        let existing: Vec<decided.BeadRecord> = [open_record.clone(), closed_record.clone()]
+        state.beads = beads_plan_state(issues, existing)
+        match state.beads.plan.clone() {
+            .Some(plan) => {
+                assert plan.would_create == 1
+                assert plan.would_update == 1
+                assert plan.would_reopen == 1
+            },
+            .None => assert false,
+        }
+
+        let app = tui.TestApp.new<Msg>(160u16, 80u16)
+        let _ = app.draw { mut v => draw(state, mut v) }
+        assert app.contains("Beads")
+        assert app.contains("would create 1, update 1, reopen 1")
+        assert app.contains("charted:artifact-provenance:chart")
+        assert app.contains("charted:artifact-provenance:table")
+        assert app.contains("charted:artifact-provenance:graph")
+        assert app.contains("bead bead-chart (open)")
+        assert app.contains("bead bead-table (closed)")
+        assert app.contains("would_update")
+        assert app.contains("would_reopen")
+        assert app.contains("would_create")
     }
 }

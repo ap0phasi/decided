@@ -29,6 +29,10 @@ pub const METADATA_PROVISIONAL: &str = "decided.provisional";
 pub const METADATA_CHECK_NAME: &str = "decided.check_name";
 /// Metadata key recording the observed proof freshness result.
 pub const METADATA_PROOF_RESULT: &str = "decided.proof_result";
+/// Metadata key recording the artifact name for `artifact-provenance` issues.
+pub const METADATA_ARTIFACT_NAME: &str = "decided.artifact_name";
+/// Metadata key recording the observed artifact freshness result.
+pub const METADATA_ARTIFACT_RESULT: &str = "decided.artifact_result";
 
 /// Kind of work item derived from computed decision status and query output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -44,6 +48,8 @@ pub enum BeadIssueKind {
     ReadyQuery,
     /// A proof obligation whose stored freshness result is not `PASS`.
     FailedProof,
+    /// An artifact block whose recorded provenance freshness is not `CURRENT`.
+    ArtifactProvenance,
 }
 
 impl BeadIssueKind {
@@ -56,6 +62,7 @@ impl BeadIssueKind {
             Self::SuspectDecision => "suspect-decision",
             Self::ReadyQuery => "ready-query",
             Self::FailedProof => "failed-proof",
+            Self::ArtifactProvenance => "artifact-provenance",
         }
     }
 
@@ -68,6 +75,7 @@ impl BeadIssueKind {
             "suspect-decision" => Some(Self::SuspectDecision),
             "ready-query" => Some(Self::ReadyQuery),
             "failed-proof" => Some(Self::FailedProof),
+            "artifact-provenance" => Some(Self::ArtifactProvenance),
             _ => None,
         }
     }
@@ -89,6 +97,10 @@ pub struct BeadKey {
     /// Proof check name for `failed-proof` items; `None` for all other kinds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_name: Option<String>,
+    /// Artifact name for `artifact-provenance` items; `None` for all other
+    /// kinds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_name: Option<String>,
 }
 
 impl BeadKey {
@@ -99,6 +111,7 @@ impl BeadKey {
             note_id: note_id.into(),
             issue_kind,
             check_name: None,
+            artifact_name: None,
         }
     }
 
@@ -115,17 +128,41 @@ impl BeadKey {
         self
     }
 
-    /// Stable string form (`<note_id>:<issue_kind>` for existing kinds, and
-    /// `<note_id>:failed-proof:<check_name>` for `failed-proof` items).
+    /// Construct an artifact-specific key for an `artifact-provenance` work
+    /// item.
+    #[must_use]
+    pub fn for_artifact(note_id: impl Into<String>, artifact_name: impl Into<String>) -> Self {
+        Self::new(note_id, BeadIssueKind::ArtifactProvenance).with_artifact_name(artifact_name)
+    }
+
+    /// Attach an artifact name to this key.
+    #[must_use]
+    pub fn with_artifact_name(mut self, artifact_name: impl Into<String>) -> Self {
+        self.artifact_name = Some(artifact_name.into());
+        self
+    }
+
+    /// Stable string form (`<note_id>:<issue_kind>` for existing kinds,
+    /// `<note_id>:failed-proof:<check_name>` for `failed-proof` items, and
+    /// `<note_id>:artifact-provenance:<artifact_name>` for
+    /// `artifact-provenance` items).
     #[must_use]
     pub fn dedup_key(&self) -> String {
-        match (&self.issue_kind, &self.check_name) {
-            (BeadIssueKind::FailedProof, Some(check_name)) => {
+        match (&self.issue_kind, &self.check_name, &self.artifact_name) {
+            (BeadIssueKind::FailedProof, Some(check_name), _) => {
                 format!(
                     "{}:{}:{}",
                     self.note_id,
                     self.issue_kind.as_str(),
                     check_name
+                )
+            }
+            (BeadIssueKind::ArtifactProvenance, _, Some(artifact_name)) => {
+                format!(
+                    "{}:{}:{}",
+                    self.note_id,
+                    self.issue_kind.as_str(),
+                    artifact_name
                 )
             }
             _ => format!("{}:{}", self.note_id, self.issue_kind.as_str()),
@@ -272,6 +309,9 @@ impl BeadIssue {
         if let Some(check_name) = &self.key.check_name {
             metadata.insert(METADATA_CHECK_NAME.to_string(), check_name.clone());
         }
+        if let Some(artifact_name) = &self.key.artifact_name {
+            metadata.insert(METADATA_ARTIFACT_NAME.to_string(), artifact_name.clone());
+        }
         metadata
     }
 }
@@ -340,6 +380,22 @@ impl BeadRecord {
                 key = key.with_check_name(check_name);
             }
         }
+        if kind == BeadIssueKind::ArtifactProvenance {
+            let artifact_name = self
+                .metadata
+                .get(METADATA_ARTIFACT_NAME)
+                .cloned()
+                .or_else(|| {
+                    self.metadata.get(METADATA_DEDUP_KEY).and_then(|dedup| {
+                        dedup
+                            .strip_prefix(&format!("{note_id}:artifact-provenance:"))
+                            .map(str::to_string)
+                    })
+                });
+            if let Some(artifact_name) = artifact_name {
+                key = key.with_artifact_name(artifact_name);
+            }
+        }
         Some(key)
     }
 
@@ -381,9 +437,9 @@ pub enum BeadError {
     /// A blocking dependency key was not present in the sync batch or adapters.
     UnknownDependency {
         /// Issue that requested the dependency.
-        key: BeadKey,
+        key: Box<BeadKey>,
         /// Missing dependency key.
-        dependency: BeadKey,
+        dependency: Box<BeadKey>,
     },
 }
 
@@ -648,8 +704,8 @@ where
                         continue;
                     }
                     return Err(BeadError::UnknownDependency {
-                        key: key.clone(),
-                        dependency: dependency.clone(),
+                        key: Box::new(key.clone()),
+                        dependency: Box::new(dependency.clone()),
                     });
                 };
                 let already_present = match &blocked_id {
@@ -1139,4 +1195,253 @@ fn parse_record_value(value: &serde_json::Value) -> Option<BeadRecord> {
         metadata,
         dependencies,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record_with_metadata(metadata: BTreeMap<String, String>) -> BeadRecord {
+        BeadRecord {
+            id: "bd-1".to_string(),
+            status: "open".to_string(),
+            title: String::new(),
+            description: String::new(),
+            issue_type: "task".to_string(),
+            priority: "2".to_string(),
+            acceptance: None,
+            labels: Vec::new(),
+            metadata,
+            dependencies: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn artifact_keys_use_dedup_suffix_and_metadata() {
+        let key = BeadKey::for_artifact("evidence", "chart");
+        assert_eq!(key.issue_kind, BeadIssueKind::ArtifactProvenance);
+        assert_eq!(key.issue_kind.as_str(), "artifact-provenance");
+        assert_eq!(
+            BeadIssueKind::parse("artifact-provenance"),
+            Some(BeadIssueKind::ArtifactProvenance)
+        );
+        assert_eq!(key.artifact_name.as_deref(), Some("chart"));
+        assert_eq!(key.check_name, None);
+        assert_eq!(key.dedup_key(), "evidence:artifact-provenance:chart");
+        assert_eq!(key.to_string(), "evidence:artifact-provenance:chart");
+
+        let nameless = BeadKey::new("evidence", BeadIssueKind::ArtifactProvenance);
+        assert_eq!(nameless.dedup_key(), "evidence:artifact-provenance");
+
+        let issue = BeadIssue::new(key.clone(), "title", "desc")
+            .with_metadata(METADATA_ARTIFACT_RESULT, "STALE");
+        let metadata = issue.metadata();
+        assert_eq!(
+            metadata.get(METADATA_ARTIFACT_NAME).map(String::as_str),
+            Some("chart")
+        );
+        assert_eq!(
+            metadata.get(METADATA_ARTIFACT_RESULT).map(String::as_str),
+            Some("STALE")
+        );
+        assert_eq!(
+            metadata.get(METADATA_ISSUE_KIND).map(String::as_str),
+            Some("artifact-provenance")
+        );
+        assert_eq!(
+            metadata.get(METADATA_DEDUP_KEY).map(String::as_str),
+            Some("evidence:artifact-provenance:chart")
+        );
+        assert_eq!(
+            metadata.get(METADATA_NOTE_ID).map(String::as_str),
+            Some("evidence")
+        );
+
+        let record = BeadRecord::from_issue("bd-1", &issue);
+        assert_eq!(record.key(), Some(key));
+    }
+
+    #[test]
+    fn record_key_parses_artifact_name_from_metadata_or_dedup_suffix() {
+        let metadata = BTreeMap::from([
+            (METADATA_NOTE_ID.to_string(), "evidence".to_string()),
+            (
+                METADATA_ISSUE_KIND.to_string(),
+                "artifact-provenance".to_string(),
+            ),
+            (
+                METADATA_DEDUP_KEY.to_string(),
+                "evidence:artifact-provenance:from-dedup".to_string(),
+            ),
+        ]);
+        let record = record_with_metadata(metadata);
+        assert_eq!(
+            record.key(),
+            Some(BeadKey::for_artifact("evidence", "from-dedup"))
+        );
+
+        let mut metadata = record.metadata.clone();
+        metadata.insert(METADATA_ARTIFACT_NAME.to_string(), "explicit".to_string());
+        let explicit = record_with_metadata(metadata);
+        assert_eq!(
+            explicit.key(),
+            Some(BeadKey::for_artifact("evidence", "explicit"))
+        );
+
+        let metadata = BTreeMap::from([
+            (METADATA_NOTE_ID.to_string(), "evidence".to_string()),
+            (
+                METADATA_ISSUE_KIND.to_string(),
+                "artifact-provenance".to_string(),
+            ),
+        ]);
+        let unnamed = record_with_metadata(metadata);
+        assert_eq!(
+            unnamed.key(),
+            Some(BeadKey::new("evidence", BeadIssueKind::ArtifactProvenance))
+        );
+    }
+
+    #[test]
+    fn failed_proof_key_behavior_is_unchanged() {
+        let key = BeadKey::for_failed_proof("verified_claim", "claim-holds");
+        assert_eq!(key.issue_kind, BeadIssueKind::FailedProof);
+        assert_eq!(key.check_name.as_deref(), Some("claim-holds"));
+        assert_eq!(key.artifact_name, None);
+        assert_eq!(key.dedup_key(), "verified_claim:failed-proof:claim-holds");
+        assert_eq!(key.to_string(), "verified_claim:failed-proof:claim-holds");
+
+        let issue = BeadIssue::new(key.clone(), "title", "desc");
+        let metadata = issue.metadata();
+        assert_eq!(
+            metadata.get(METADATA_CHECK_NAME).map(String::as_str),
+            Some("claim-holds")
+        );
+        assert!(!metadata.contains_key(METADATA_ARTIFACT_NAME));
+        let record = BeadRecord::from_issue("bd-1", &issue);
+        assert_eq!(record.key(), Some(key));
+
+        let plain = BeadKey::new("base_fact", BeadIssueKind::FailedCheck);
+        assert_eq!(plain.dedup_key(), "base_fact:failed-check");
+        assert_eq!(plain.to_string(), "base_fact:failed-check");
+    }
+
+    #[test]
+    fn sync_beads_creates_updates_reopens_and_dedups_artifact_issues() {
+        let key = BeadKey::for_artifact("evidence", "chart");
+        let issue = BeadIssue::new(
+            key.clone(),
+            "Artifact provenance: evidence chart (UNRECORDED)",
+            "artifact is UNRECORDED",
+        )
+        .with_label("decided")
+        .with_metadata(METADATA_ARTIFACT_RESULT, "UNRECORDED");
+
+        let mut dry = FakeBdAdapter::new();
+        let dry_report = sync_beads(
+            &mut dry,
+            std::slice::from_ref(&issue),
+            BeadSyncOptions { dry_run: true },
+        )
+        .unwrap();
+        assert_eq!(dry_report.would_create, 1);
+        assert_eq!(dry_report.issues[0].action, BeadAction::WouldCreate);
+        assert_eq!(dry_report.issues[0].key, key);
+        assert!(dry.beads.is_empty());
+
+        let mut adapter = FakeBdAdapter::new();
+        let created = sync_beads(
+            &mut adapter,
+            std::slice::from_ref(&issue),
+            BeadSyncOptions { dry_run: false },
+        )
+        .unwrap();
+        assert_eq!(created.created, 1);
+        assert_eq!(created.issues[0].action, BeadAction::Created);
+        let record = adapter.bead_for_key(&key).unwrap();
+        assert_eq!(
+            record
+                .metadata
+                .get(METADATA_ARTIFACT_NAME)
+                .map(String::as_str),
+            Some("chart")
+        );
+        assert_eq!(
+            record
+                .metadata
+                .get(METADATA_ARTIFACT_RESULT)
+                .map(String::as_str),
+            Some("UNRECORDED")
+        );
+
+        let unchanged = sync_beads(
+            &mut adapter,
+            std::slice::from_ref(&issue),
+            BeadSyncOptions { dry_run: false },
+        )
+        .unwrap();
+        assert_eq!(unchanged.unchanged, 1);
+        assert_eq!(unchanged.issues[0].action, BeadAction::Unchanged);
+
+        let stale = BeadIssue::new(
+            key.clone(),
+            "Artifact provenance: evidence chart (STALE)",
+            "artifact is STALE",
+        )
+        .with_label("decided")
+        .with_metadata(METADATA_ARTIFACT_RESULT, "STALE");
+
+        let dry_update = sync_beads(
+            &mut adapter,
+            std::slice::from_ref(&stale),
+            BeadSyncOptions { dry_run: true },
+        )
+        .unwrap();
+        assert_eq!(dry_update.would_update, 1);
+        assert_eq!(dry_update.issues[0].action, BeadAction::WouldUpdate);
+
+        let updated = sync_beads(
+            &mut adapter,
+            std::slice::from_ref(&stale),
+            BeadSyncOptions { dry_run: false },
+        )
+        .unwrap();
+        assert_eq!(updated.updated, 1);
+        assert_eq!(updated.issues[0].action, BeadAction::Updated);
+        let bead_id = adapter.bead_for_key(&key).unwrap().id.clone();
+        assert_eq!(
+            adapter
+                .beads
+                .get(&bead_id)
+                .unwrap()
+                .metadata
+                .get(METADATA_ARTIFACT_RESULT)
+                .map(String::as_str),
+            Some("STALE")
+        );
+
+        adapter.close_bead(&bead_id, "closed").unwrap();
+        let dry_reopen = sync_beads(
+            &mut adapter,
+            std::slice::from_ref(&stale),
+            BeadSyncOptions { dry_run: true },
+        )
+        .unwrap();
+        assert_eq!(dry_reopen.would_reopen, 1);
+        assert_eq!(dry_reopen.issues[0].action, BeadAction::WouldReopen);
+
+        let reopened = sync_beads(
+            &mut adapter,
+            std::slice::from_ref(&stale),
+            BeadSyncOptions { dry_run: false },
+        )
+        .unwrap();
+        assert_eq!(reopened.reopened, 1);
+        assert_eq!(reopened.issues[0].action, BeadAction::Reopened);
+        assert_eq!(
+            reopened.issues[0].bead_id.as_deref(),
+            Some(bead_id.as_str())
+        );
+        assert_eq!(adapter.beads.len(), 1);
+    }
 }

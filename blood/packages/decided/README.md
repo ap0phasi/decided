@@ -5,24 +5,26 @@ the model: value carriers, wiki parsing and graph validation, source scanning,
 acceptance lock hashing/JSON, status propagation, proof input hashing/freshness,
 artifact provenance hashing/freshness/recording, SQLite-backed `sources.sql`
 loading and query execution, append-only JSONL query and artifact ledgers,
-`check`/`accept` orchestration with human/JSON reports, and manifest/graph JSON
-artifacts.
+`check`/`accept` orchestration with human/JSON reports, manifest/graph JSON
+artifacts, Beads issue mapping/reconciliation with a `bd` adapter, and the
+`run_cli` CLI runner.
 
 It is one package in the Blood workspace, alongside the `decided` CLI, terminal
 UI, native desktop UI, and the worked example. Proof command execution remains
 Rust `wiki prove` (Blood checks proof freshness read-only), admissible range
 enforcement in `decided check` is still a follow-up, the ledgers are JSONL, SQL
-runs on SQLite, and Beads is the only feature not ported. Artifact commands are
-never executed, no output bytes or hashes are stored, and artifact freshness is
-attention only.
+runs on SQLite, and Beads sync requires the external `bd` CLI (or `--bd`/
+`DECIDED_BD_BIN`). Artifact commands are never executed, no output bytes or
+hashes are stored, and artifact freshness is attention only.
 
 All files use `namespace decided`. Call sites spell the value constructors as
 `decided.decided(...)`, `decided.open(...)`, and `decided.derive(...)`.
 
 ## Workspace
 
-- [`decided-cli`](../decided-cli/README.md) — `decided` CLI (`check`, `accept`,
-  `artifact record`, `manifest`, `graph`).
+- [`decided-cli`](../decided-cli/README.md) — repo-local program root
+  (`decided_cli.main`) that provides `std.sys.Host` and delegates to
+  `decided.run_cli`; CLI logic lives in core `cli.blood`.
 - [`decided-tui`](../decided-tui/README.md) — terminal UI built on `tui`.
 - [`decided-ui`](../decided-ui/README.md) — native desktop UI built on `ui`.
 - [`examples/blood/worked`](../../../examples/blood/worked/README.md) — worked
@@ -292,6 +294,15 @@ writes acceptance locks; it computes the note's current lock and records the
 acceptance timestamp and user (`accepted_by`, then `USER`, then `USERNAME`, then
 `"blood accept"`).
 
+### `cli.blood`
+
+- `run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError }`
+  — parses and dispatches `check`, `accept`, `artifact record`, `manifest`,
+  `graph`, `beads sync`, `--help`, and `--version`, printing human or JSON
+  output. This is the CLI implementation consumed by the repo-local
+  `decided-cli` program root and by other projects' local `main`.
+- `BeadsSyncReport` with `render_human` and `render_json`
+
 ### `artifacts.blood`
 
 - `manifest_json(scan) -> str` (`decided.manifest.v1`)
@@ -304,6 +315,93 @@ mention/justification/substitution/SQL-parameter edges (`origin: "wiki"`) and
 derive data-flow edges (`origin: "code"`); artifacts add no new edge. Both
 include sorted `admissible_ranges` only when present.
 
+### `beads.blood`
+
+- Metadata constants `METADATA_DEDUP_KEY`, `METADATA_NOTE_ID`,
+  `METADATA_ISSUE_KIND`, `METADATA_HUMAN_GATE`, `METADATA_ACCEPTANCE_GATE`,
+  `METADATA_PROVISIONAL`, `METADATA_CHECK_NAME`, `METADATA_PROOF_RESULT`,
+  `METADATA_ARTIFACT_NAME`, and `METADATA_ARTIFACT_RESULT`
+- `BeadIssueKind` (`OpenDecision`, `FailedCheck`, `SuspectDecision`,
+  `ReadyQuery`, `FailedProof`, `ArtifactProvenance`) with `as_str`/`parse`,
+  covering the six kebab-case kinds `open-decision`, `failed-check`,
+  `suspect-decision`, `ready-query`, `failed-proof`, and `artifact-provenance`
+- `BeadKey` with `new`, `for_failed_proof`, `for_artifact`, `with_check_name`,
+  `with_artifact_name`, `dedup_key`, and `to_str`; `failed-proof` keys are
+  `<note_id>:failed-proof:<check_name>` and `artifact-provenance` keys are
+  `<note_id>:artifact-provenance:<artifact_name>`
+- `BeadIssue` with builder methods (`with_human_acceptance_gate`,
+  `with_provisional`, `with_issue_type`, `with_priority`, `with_acceptance`,
+  `with_label`, `with_blocked_by`, `with_metadata`) and `metadata()` merging
+  the `decided.*` fields
+- `BeadRecord` with `from_issue`, `key`, and `is_closed`
+- `BeadAdapter` service (`list_beads`, `create_bead`, `update_bead`,
+  `reopen_bead`, `add_dependency`, `close_bead`); `beads_tests.blood` provides a
+  private `BeadAdapter.Memory` test layer and `BeadAdapter.Cli(binary, root)`
+  drives the external `bd` CLI with `bd -C <root>`
+- `issues_from_check_report(report) -> Vec<BeadIssue>` maps a `CheckReport` to
+  the six issue kinds; `artifact-provenance` items come from artifact blocks
+  whose freshness is `STALE` or `UNRECORDED` (skipping `CURRENT`), are titled
+  `Artifact provenance: <note_id> <artifact_name> (<STALE|UNRECORDED>)`, type
+  `task`, label `decided`, have no human acceptance gate, are provisional when
+  the note is provisional, and carry `decided.artifact_name` and
+  `decided.artifact_result`; they are attention only and never change decision
+  status or acceptance
+- `plan_beads(issues, existing) -> BeadSyncReport` reports dry-run actions
+  without mutation; `sync_beads(issues, options) -> BeadSyncReport` needs
+  `BeadAdapter` and fails with `BeadError`, creating, updating, reopening, or
+  leaving unchanged Beads by dedup key, skipping dependencies for provisional
+  work, and failing on unknown non-provisional dependencies
+- `BeadError`, `BeadSyncOptions`, `BeadAction`, `DependencyAction`,
+  `BeadDependencyResult`, `BeadIssueResult`, and `BeadSyncReport`
+- `parse_bead_list_json`, `parse_bead_created_id`, `bead_metadata_json`,
+  `bd_list_args`, `bd_create_args`, `bd_update_args`, `bd_reopen_args`,
+  `bd_dep_add_args`, and `bd_close_args`
+
+The runner only reconciles Beads issues and dependencies: it never edits wiki
+notes or SQL and never writes acceptance locks, and closing a Bead never accepts
+a decision.
+
+## Using decided from another Blood project
+
+Fetched packages cannot provide `std.sys.Host`, so another project depends on
+this core `decided` package and owns a tiny local `main` calling
+`decided.run_cli(std.os.args())`. Do not depend on `decided-cli` (it is a
+repo-local program root and its hyphenated package name is not fetchable). See
+[`docs/blood.md`](../../../docs/blood.md#using-decided-from-another-blood-project)
+for the full copy-paste recipe (add command, grants, `package.blood`, and
+`main.blood`):
+
+```sh
+blood pkg add github:ap0phasi/decided --branch main --path blood/packages/decided --caps .Clock --caps .Env --caps .Fs --caps .Process --caps .Stdio
+blood pkg lock
+```
+
+```blood
+namespace myapp
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        match try { decided.run_cli(std.os.args())? } {
+            .Ok(code) => code,
+            .Err(_) => 1,
+        }
+    }
+}
+```
+
+Required grants (in `workspace.blood` or a standalone `package.blood`):
+
+```blood
+grants: [
+    Grant { via: ["decided", "sql"], caps: [.Clock] }
+    Grant { via: ["decided", "sql.sqlite"], caps: [.Clock, .Fs, .Stdio] }
+    Grant { via: ["decided", "sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+]
+```
+
+Consumers can also call the library API directly (`decided.check`,
+`decided.accept`, `decided.record_artifacts`, etc.) instead of `run_cli`.
+
 ## Tests
 
 Sibling `*_tests.blood` files cover value construction, scalar rendering,
@@ -314,7 +412,10 @@ lock JSON, and freshness transitions, artifact input hashing, freshness
 transitions, recording, and JSON round-trips, SQLite source loading and CSV
 parsing, SQL parameter substitution and check/ready outcomes, JSONL query and
 artifact ledger appends, `check`/`accept` orchestration with reports and
-proof/artifact freshness, and manifest/graph artifacts.
+proof/artifact freshness, manifest/graph artifacts, Beads issue mapping
+(six kinds including `artifact-provenance`), key/metadata parsing, dry-run
+planning, sync actions, dependency behavior, and `bd` argument/JSON shapes
+(`beads_tests.blood`), and CLI parsing/dispatch (`cli_tests.blood`).
 
 Run from the repository root:
 

@@ -1,0 +1,1077 @@
+namespace decided
+
+priv struct BeadMemoryState {
+    beads: Vec<BeadRecord>,
+    next_id: u64,
+    calls: Vec<str>,
+}
+
+pub service BeadMemoryControl {
+    fn beads() -> Vec<BeadRecord>
+    fn calls() -> Vec<str>
+    fn insert_bead(record: BeadRecord)
+}
+
+priv fn bead_memory_new(seed: Vec<BeadRecord>) -> std.sync.Mutex<BeadMemoryState> {
+    std.sync.Mutex.new(BeadMemoryState {
+        beads: seed.clone(),
+        next_id: 0,
+        calls: [],
+    })
+}
+
+priv layer BeadAdapter.Memory(seed: Vec<BeadRecord>): BeadAdapter, BeadMemoryControl {
+    let state: std.sync.Mutex<BeadMemoryState> = bead_memory_new(seed)
+
+    fn list_beads() -> Vec<BeadRecord> fails { BeadError } {
+        state.with({ (mut st: BeadMemoryState) -> Vec<BeadRecord> =>
+            st.calls.push("list".clone())
+            st.beads.clone()
+        })
+    }
+
+    fn create_bead(issue: BeadIssue) -> BeadRecord fails { BeadError } {
+        state.with({ (mut st: BeadMemoryState) -> BeadRecord =>
+            st.next_id += 1
+            let id = "decided-fake-"
+            std.text.push_u64(mut id, st.next_id)
+            let record = BeadRecord.from_issue(id.clone(), issue.clone())
+            st.beads.push(record.clone())
+            let call = "create ".clone()
+            call.push(id.clone())
+            call.push(" ".clone())
+            call.push(issue.key.dedup_key())
+            st.calls.push(call)
+            record
+        })
+    }
+
+    fn update_bead(bead_id: str, issue: BeadIssue) fails { BeadError } {
+        let response = state.with({ (mut st: BeadMemoryState) -> Result<(), BeadError> =>
+            let found: Option<u64> = .None
+            for i in 0..st.beads.len() {
+                if st.beads[i].id == bead_id {
+                    found = .Some(i)
+                    break
+                }
+            }
+            if found is .Some(index) {
+                let record = st.beads[index].clone()
+                record.title = issue.title.clone()
+                record.description = issue.description.clone()
+                record.issue_type = issue.issue_type.clone()
+                record.priority = issue.priority.clone()
+                record.acceptance = issue.acceptance.clone()
+                record.labels = issue.labels.clone()
+                record.metadata = issue.metadata()
+                st.beads[index] = record
+                let call = "update ".clone()
+                call.push(bead_id.clone())
+                call.push(" ".clone())
+                call.push(issue.key.dedup_key())
+                st.calls.push(call)
+                .Ok(())
+            } else {
+                .Err(BeadError.Adapter { message: "unknown Bead `$bead_id`" })
+            }
+        })
+        match response {
+            .Ok(_) => {},
+            .Err(e) => fail e,
+        }
+    }
+
+    fn reopen_bead(bead_id: str, _reason: str) fails { BeadError } {
+        let response = state.with({ (mut st: BeadMemoryState) -> Result<(), BeadError> =>
+            let found: Option<u64> = .None
+            for i in 0..st.beads.len() {
+                if st.beads[i].id == bead_id {
+                    found = .Some(i)
+                    break
+                }
+            }
+            if found is .Some(index) {
+                let record = st.beads[index].clone()
+                record.status = "open".clone()
+                st.beads[index] = record
+                let call = "reopen ".clone()
+                call.push(bead_id.clone())
+                st.calls.push(call)
+                .Ok(())
+            } else {
+                .Err(BeadError.Adapter { message: "unknown Bead `$bead_id`" })
+            }
+        })
+        match response {
+            .Ok(_) => {},
+            .Err(e) => fail e,
+        }
+    }
+
+    fn add_dependency(
+        blocked_bead_id: str,
+        blocker_bead_id: str,
+    ) fails { BeadError } {
+        let response = state.with({ (mut st: BeadMemoryState) -> Result<(), BeadError> =>
+            let found: Option<u64> = .None
+            for i in 0..st.beads.len() {
+                if st.beads[i].id == blocked_bead_id {
+                    found = .Some(i)
+                    break
+                }
+            }
+            if found is .Some(index) {
+                let record = st.beads[index].clone()
+                if !record.dependencies.contains(blocker_bead_id) {
+                    record.dependencies.push(blocker_bead_id.clone())
+                }
+                st.beads[index] = record
+                let call = "dep ".clone()
+                call.push(blocked_bead_id.clone())
+                call.push(" blocked-by ".clone())
+                call.push(blocker_bead_id.clone())
+                st.calls.push(call)
+                .Ok(())
+            } else {
+                .Err(BeadError.Adapter { message: "unknown blocked Bead `$blocked_bead_id`" })
+            }
+        })
+        match response {
+            .Ok(_) => {},
+            .Err(e) => fail e,
+        }
+    }
+
+    fn close_bead(bead_id: str, _reason: str) fails { BeadError } {
+        let response = state.with({ (mut st: BeadMemoryState) -> Result<(), BeadError> =>
+            let found: Option<u64> = .None
+            for i in 0..st.beads.len() {
+                if st.beads[i].id == bead_id {
+                    found = .Some(i)
+                    break
+                }
+            }
+            if found is .Some(index) {
+                let record = st.beads[index].clone()
+                record.status = "closed".clone()
+                st.beads[index] = record
+                let call = "close ".clone()
+                call.push(bead_id.clone())
+                st.calls.push(call)
+                .Ok(())
+            } else {
+                .Err(BeadError.Adapter { message: "unknown Bead `$bead_id`" })
+            }
+        })
+        match response {
+            .Ok(_) => {},
+            .Err(e) => fail e,
+        }
+    }
+
+    fn beads() -> Vec<BeadRecord> {
+        state.with({ (mut st: BeadMemoryState) -> Vec<BeadRecord> => st.beads.clone() })
+    }
+
+    fn calls() -> Vec<str> {
+        state.with({ (mut st: BeadMemoryState) -> Vec<str> => st.calls.clone() })
+    }
+
+    fn insert_bead(record: BeadRecord) {
+        state.with({ (mut st: BeadMemoryState) -> () =>
+            st.beads.push(record.clone())
+        })
+    }
+}
+
+priv fn bead_test_issue(issues: Vec<BeadIssue>, dedup: str) -> BeadIssue {
+    for issue in issues.clone() {
+        if issue.key.dedup_key() == dedup {
+            return issue.clone()
+        }
+    }
+    let missing_key = BeadKey.new("missing", BeadIssueKind.OpenDecision)
+    BeadIssue.new(missing_key, "missing", "missing")
+}
+
+priv fn bead_test_result(report: BeadSyncReport, dedup: str) -> BeadIssueResult {
+    for result in report.issues.clone() {
+        if result.key.dedup_key() == dedup {
+            return result.clone()
+        }
+    }
+    let missing_key = BeadKey.new("missing", BeadIssueKind.OpenDecision)
+    BeadIssueResult {
+        key: missing_key,
+        bead_id: .None,
+        action: BeadAction.Unchanged,
+        dependencies: [],
+    }
+}
+
+priv fn bead_test_record(records: Vec<BeadRecord>, id: str) -> BeadRecord {
+    for record in records.clone() {
+        if record.id == id {
+            return record.clone()
+        }
+    }
+    let missing_key = BeadKey.new("missing", BeadIssueKind.OpenDecision)
+    BeadRecord.from_issue("missing", BeadIssue.new(missing_key, "missing", "missing"))
+}
+
+priv fn bead_test_statuses(entries: Vec<(str, Status)>) -> Map<str, Status> {
+    let statuses: Map<str, Status> = Map.new()
+    for entry in entries {
+        statuses.insert(entry.0.clone(), entry.1)
+    }
+    statuses
+}
+
+priv fn bead_test_report() -> CheckReport {
+    let notes: Vec<NoteReport> = []
+    notes.push(NoteReport {
+        note_id: "open_note",
+        status: Status.Provisional,
+        queries: [],
+        proofs: [],
+        artifacts: [],
+    })
+    let failed_queries: Vec<QueryReport> = [
+        QueryReport {
+            kind: "check",
+            name: "flag-clear",
+            status: "FAIL",
+            detail: .Some("query returned 1 row(s)"),
+        },
+    ]
+    notes.push(NoteReport {
+        note_id: "failing_note",
+        status: Status.Unaccepted,
+        queries: failed_queries,
+        proofs: [],
+        artifacts: [],
+    })
+    let suspect_queries: Vec<QueryReport> = [
+        QueryReport {
+            kind: "check",
+            name: "still-ok",
+            status: "PASS",
+            detail: .None,
+        },
+    ]
+    notes.push(NoteReport {
+        note_id: "suspect_note",
+        status: Status.Suspect,
+        queries: suspect_queries,
+        proofs: [],
+        artifacts: [],
+    })
+    let ready_queries: Vec<QueryReport> = [
+        QueryReport {
+            kind: "ready",
+            name: "pilot-results",
+            status: "READY",
+            detail: .Some("returned 2 row(s)"),
+        },
+    ]
+    notes.push(NoteReport {
+        note_id: "ready_note",
+        status: Status.Provisional,
+        queries: ready_queries,
+        proofs: [],
+        artifacts: [],
+    })
+    let proof_reports: Vec<ProofReport> = [
+        ProofReport {
+            name: "claim-holds",
+            result: ProofResult.Missing,
+            detail: .None,
+        },
+    ]
+    notes.push(NoteReport {
+        note_id: "proof_note",
+        status: Status.Ok,
+        queries: [],
+        proofs: proof_reports,
+        artifacts: [],
+    })
+    let artifact_reports: Vec<ArtifactReport> = [
+        ArtifactReport {
+            name: "chart",
+            result: ArtifactResult.Stale,
+            detail: .Some("artifact inputs changed since the last recorded provenance"),
+        },
+        ArtifactReport {
+            name: "table",
+            result: ArtifactResult.Unrecorded,
+            detail: .None,
+        },
+        ArtifactReport {
+            name: "current",
+            result: ArtifactResult.Current,
+            detail: .None,
+        },
+    ]
+    notes.push(NoteReport {
+        note_id: "artifact_note",
+        status: Status.Provisional,
+        queries: [],
+        proofs: [],
+        artifacts: artifact_reports,
+    })
+    let statuses = bead_test_statuses([
+        ("open_note", Status.Provisional),
+        ("failing_note", Status.Unaccepted),
+        ("suspect_note", Status.Suspect),
+        ("ready_note", Status.Provisional),
+        ("proof_note", Status.Ok),
+        ("artifact_note", Status.Provisional),
+    ])
+    CheckReport {
+        mode: BuildMode.Draft,
+        wiki_dir: "wiki",
+        sources: "sources.sql",
+        ledger: "plans/decided-mvp/build/ledger.jsonl",
+        lock_file: "plans/decided-mvp/build/acceptance-locks.json",
+        run_timestamp: "2026-01-01T00:00:00Z",
+        run_id: "run-1",
+        git_commit: "unknown",
+        data_snapshot: "sha256:abc",
+        notes,
+        statuses,
+        open_decisions: ["open_note"],
+        release_rejected: [],
+        check_failures: 1,
+        proved: 0,
+        failed: 0,
+        stale: 0,
+        missing: 1,
+        artifacts: 3,
+        artifacts_current: 1,
+        artifacts_stale: 1,
+        artifacts_unrecorded: 1,
+    }
+}
+
+test "issues_from_check_report maps all issue kinds and artifact provenance" {
+    let issues = decided.issues_from_check_report(bead_test_report())
+    assert issues.len() == 7
+    let dedup_keys: Vec<str> = []
+    for issue in issues.clone() {
+        dedup_keys.push(issue.key.dedup_key())
+    }
+    let expected_keys: Vec<str> = [
+        "artifact_note:artifact-provenance:chart",
+        "artifact_note:artifact-provenance:table",
+        "failing_note:failed-check",
+        "open_note:open-decision",
+        "proof_note:failed-proof:claim-holds",
+        "ready_note:ready-query",
+        "suspect_note:suspect-decision",
+    ]
+    assert dedup_keys == expected_keys
+
+    let open_issue = bead_test_issue(issues.clone(), "open_note:open-decision")
+    assert open_issue.title == "Open decision: open_note (human acceptance required)"
+    assert open_issue.issue_type == "decision"
+    assert open_issue.human_acceptance_gate
+    assert open_issue.provisional
+    assert open_issue.labels.len() == 1 && open_issue.labels[0] == "decided"
+    assert open_issue.acceptance is .Some
+    assert open_issue.metadata().get_cloned_str(METADATA_HUMAN_GATE) == .Some("true")
+    assert open_issue.metadata().get_cloned_str(METADATA_ACCEPTANCE_GATE) == .Some("human")
+    assert open_issue.metadata().get_cloned_str(METADATA_PROVISIONAL) == .Some("true")
+    assert open_issue.description.contains("decided accept")
+
+    let failed_issue = bead_test_issue(issues.clone(), "failing_note:failed-check")
+    assert failed_issue.title == "Failed check: failing_note"
+    assert failed_issue.issue_type == "task"
+    assert !failed_issue.human_acceptance_gate
+    assert !failed_issue.provisional
+    assert failed_issue.metadata().get_cloned_str(METADATA_HUMAN_GATE) == .Some("false")
+    assert failed_issue.metadata().get_cloned_str(METADATA_ACCEPTANCE_GATE) == .Some("none")
+    assert failed_issue.description.contains("flag-clear")
+    assert failed_issue.description.contains("query returned 1 row(s)")
+    assert failed_issue.description.contains("Do not rewrite or loosen SQL")
+
+    let suspect_issue = bead_test_issue(issues.clone(), "suspect_note:suspect-decision")
+    assert suspect_issue.title == "Suspect decision: suspect_note"
+    assert !suspect_issue.provisional
+    assert suspect_issue.description.contains("- check `still-ok`: PASS")
+    assert suspect_issue.description.contains("SUSPECT")
+
+    let ready_issue = bead_test_issue(issues.clone(), "ready_note:ready-query")
+    assert ready_issue.title == "Ready query: ready_note"
+    assert ready_issue.provisional
+    assert ready_issue.description.contains("returned 2 row(s)")
+
+    let proof_issue = bead_test_issue(issues.clone(), "proof_note:failed-proof:claim-holds")
+    assert proof_issue.title == "Failed proof: proof_note (claim-holds)"
+    assert proof_issue.key == BeadKey.for_failed_proof("proof_note", "claim-holds")
+    assert !proof_issue.provisional
+    assert proof_issue.metadata().get_cloned_str(METADATA_CHECK_NAME) == .Some("claim-holds")
+    assert proof_issue.metadata().get_cloned_str(METADATA_PROOF_RESULT) == .Some("MISSING")
+    assert proof_issue.description.contains("no detail recorded")
+    assert proof_issue.description.contains("wiki prove")
+
+    let chart_issue = bead_test_issue(issues.clone(), "artifact_note:artifact-provenance:chart")
+    assert chart_issue.title == "Artifact provenance: artifact_note chart (STALE)"
+    assert chart_issue.key == BeadKey.for_artifact("artifact_note", "chart")
+    assert chart_issue.issue_type == "task"
+    assert !chart_issue.human_acceptance_gate
+    assert chart_issue.provisional
+    assert chart_issue.labels.len() == 1 && chart_issue.labels[0] == "decided"
+    assert chart_issue.metadata().get_cloned_str(METADATA_ARTIFACT_NAME) == .Some("chart")
+    assert chart_issue.metadata().get_cloned_str(METADATA_ARTIFACT_RESULT) == .Some("STALE")
+    assert chart_issue.metadata().get_cloned_str(METADATA_HUMAN_GATE) == .Some("false")
+    assert chart_issue.description.contains("STALE")
+    assert chart_issue.description.contains("attention only")
+    assert chart_issue.description.contains("decided artifact record artifact_note --name chart")
+    assert chart_issue.description.contains("wiki artifact record artifact_note --name chart")
+    assert chart_issue.description.contains("Do not hand-edit artifact locks or ledgers")
+    assert chart_issue.description.contains("artifact inputs changed since the last recorded provenance")
+
+    let table_issue = bead_test_issue(issues.clone(), "artifact_note:artifact-provenance:table")
+    assert table_issue.title == "Artifact provenance: artifact_note table (UNRECORDED)"
+    assert table_issue.metadata().get_cloned_str(METADATA_ARTIFACT_RESULT) == .Some("UNRECORDED")
+    assert table_issue.description.contains("no detail recorded")
+
+    assert bead_test_issue(issues.clone(), "artifact_note:artifact-provenance:current").key.note_id == "missing"
+}
+
+test "bead keys dedup metadata and record keys cover artifact and proof kinds" {
+    assert BeadIssueKind.as_str(.OpenDecision) == "open-decision"
+    assert BeadIssueKind.as_str(.FailedCheck) == "failed-check"
+    assert BeadIssueKind.as_str(.SuspectDecision) == "suspect-decision"
+    assert BeadIssueKind.as_str(.ReadyQuery) == "ready-query"
+    assert BeadIssueKind.as_str(.FailedProof) == "failed-proof"
+    assert BeadIssueKind.as_str(.ArtifactProvenance) == "artifact-provenance"
+    assert BeadIssueKind.parse("open-decision") == .Some(.OpenDecision)
+    assert BeadIssueKind.parse("failed-check") == .Some(.FailedCheck)
+    assert BeadIssueKind.parse("suspect-decision") == .Some(.SuspectDecision)
+    assert BeadIssueKind.parse("ready-query") == .Some(.ReadyQuery)
+    assert BeadIssueKind.parse("failed-proof") == .Some(.FailedProof)
+    assert BeadIssueKind.parse("artifact-provenance") == .Some(.ArtifactProvenance)
+    assert BeadIssueKind.parse("other") is .None
+
+    let plain = BeadKey.new("x", .OpenDecision)
+    assert plain.dedup_key() == "x:open-decision"
+    assert plain.check_name is .None
+    assert plain.artifact_name is .None
+    assert BeadKey.new("x", .FailedCheck).dedup_key() == "x:failed-check"
+    assert BeadKey.new("x", .OpenDecision).with_check_name("c").dedup_key() == "x:open-decision"
+    let proof_key = BeadKey.for_failed_proof("x", "claim-holds")
+    assert proof_key.dedup_key() == "x:failed-proof:claim-holds"
+    assert proof_key.check_name == .Some("claim-holds")
+    assert BeadKey.new("x", .FailedProof).with_check_name("c").dedup_key() == "x:failed-proof:c"
+    let artifact_key = BeadKey.for_artifact("x", "chart")
+    assert artifact_key.dedup_key() == "x:artifact-provenance:chart"
+    assert artifact_key.artifact_name == .Some("chart")
+    assert BeadKey.new("x", .ArtifactProvenance).with_artifact_name("chart").dedup_key() == "x:artifact-provenance:chart"
+    assert artifact_key.to_str() == "x:artifact-provenance:chart"
+
+    let artifact_issue = BeadIssue.new(artifact_key.clone(), "title", "desc")
+        .with_human_acceptance_gate(false)
+        .with_provisional(true)
+        .with_issue_type("task")
+        .with_priority("P1")
+        .with_acceptance("done")
+        .with_label("one")
+        .with_metadata("z", "last")
+        .with_metadata("a", "first")
+    assert artifact_issue.issue_type == "task"
+    assert artifact_issue.priority == "P1"
+    assert artifact_issue.acceptance == .Some("done")
+    assert artifact_issue.labels.len() == 1 && artifact_issue.labels[0] == "one"
+    let metadata = artifact_issue.metadata()
+    assert metadata.get_cloned_str("a") == .Some("first")
+    assert metadata.get_cloned_str("z") == .Some("last")
+    assert metadata.get_cloned_str(METADATA_NOTE_ID) == .Some("x")
+    assert metadata.get_cloned_str(METADATA_ISSUE_KIND) == .Some("artifact-provenance")
+    assert metadata.get_cloned_str(METADATA_DEDUP_KEY) == .Some("x:artifact-provenance:chart")
+    assert metadata.get_cloned_str(METADATA_HUMAN_GATE) == .Some("false")
+    assert metadata.get_cloned_str(METADATA_ACCEPTANCE_GATE) == .Some("none")
+    assert metadata.get_cloned_str(METADATA_PROVISIONAL) == .Some("true")
+    assert metadata.get_cloned_str(METADATA_ARTIFACT_NAME) == .Some("chart")
+    assert metadata.get_cloned_str(METADATA_CHECK_NAME) is .None
+    assert metadata.get_cloned_str(METADATA_ARTIFACT_RESULT) is .None
+
+    let gate_issue = BeadIssue.new(BeadKey.for_failed_proof("y", "proof-1"), "t", "d")
+        .with_human_acceptance_gate(true)
+        .with_metadata(METADATA_PROOF_RESULT, "FAIL")
+    let gate_metadata = gate_issue.metadata()
+    assert gate_metadata.get_cloned_str(METADATA_HUMAN_GATE) == .Some("true")
+    assert gate_metadata.get_cloned_str(METADATA_ACCEPTANCE_GATE) == .Some("human")
+    assert gate_metadata.get_cloned_str(METADATA_PROVISIONAL) == .Some("false")
+    assert gate_metadata.get_cloned_str(METADATA_CHECK_NAME) == .Some("proof-1")
+    assert gate_metadata.get_cloned_str(METADATA_PROOF_RESULT) == .Some("FAIL")
+    assert gate_metadata.get_cloned_str(METADATA_ARTIFACT_NAME) is .None
+
+    let record = BeadRecord.from_issue("bd-1", artifact_issue.clone())
+    assert record.id == "bd-1"
+    assert record.status == "open"
+    assert record.title == "title"
+    assert record.description == "desc"
+    assert record.issue_type == "task"
+    assert record.priority == "P1"
+    assert record.acceptance == .Some("done")
+    assert record.labels.len() == 1 && record.labels[0] == "one"
+    assert record.dependencies.len() == 0
+    assert record.key() == .Some(artifact_key.clone())
+    assert record.key() == .Some(BeadKey.for_artifact("x", "chart"))
+
+    let suffix_artifact = BeadKey.new("n", .ArtifactProvenance)
+    let artifact_metadata: Map<str, str> = Map.new()
+    artifact_metadata.insert(METADATA_NOTE_ID.clone(), "n".clone())
+    artifact_metadata.insert(METADATA_ISSUE_KIND.clone(), "artifact-provenance".clone())
+    artifact_metadata.insert(METADATA_DEDUP_KEY.clone(), "n:artifact-provenance:table".clone())
+    let artifact_record = BeadRecord {
+        id: "bd-2",
+        status: "open",
+        title: "",
+        description: "",
+        issue_type: "task",
+        priority: "2",
+        acceptance: .None,
+        labels: [],
+        metadata: artifact_metadata,
+        dependencies: [],
+    }
+    assert suffix_artifact.dedup_key() == "n:artifact-provenance"
+    assert artifact_record.key() == .Some(BeadKey.for_artifact("n", "table"))
+
+    let proof_suffix_metadata: Map<str, str> = Map.new()
+    proof_suffix_metadata.insert(METADATA_NOTE_ID.clone(), "n".clone())
+    proof_suffix_metadata.insert(METADATA_ISSUE_KIND.clone(), "failed-proof".clone())
+    proof_suffix_metadata.insert(METADATA_DEDUP_KEY.clone(), "n:failed-proof:claim-holds".clone())
+    let proof_record = BeadRecord {
+        id: "bd-3",
+        status: "closed",
+        title: "",
+        description: "",
+        issue_type: "task",
+        priority: "2",
+        acceptance: .None,
+        labels: [],
+        metadata: proof_suffix_metadata,
+        dependencies: [],
+    }
+    assert proof_record.key() == .Some(BeadKey.for_failed_proof("n", "claim-holds"))
+    assert proof_record.is_closed()
+
+    let done_metadata: Map<str, str> = Map.new()
+    done_metadata.insert(METADATA_NOTE_ID.clone(), "n".clone())
+    done_metadata.insert(METADATA_ISSUE_KIND.clone(), "ready-query".clone())
+    let done_record = BeadRecord {
+        id: "bd-4",
+        status: "done",
+        title: "",
+        description: "",
+        issue_type: "task",
+        priority: "2",
+        acceptance: .None,
+        labels: [],
+        metadata: done_metadata,
+        dependencies: [],
+    }
+    assert done_record.key() == .Some(BeadKey.new("n", .ReadyQuery))
+    assert done_record.is_closed()
+    let open_record = BeadRecord.from_issue("bd-5", BeadIssue.new(BeadKey.new("n", .ReadyQuery), "t", "d"))
+    assert !open_record.is_closed()
+    let missing_metadata: Map<str, str> = Map.new()
+    let missing_record = BeadRecord {
+        id: "bd-6",
+        status: "open",
+        title: "",
+        description: "",
+        issue_type: "task",
+        priority: "2",
+        acceptance: .None,
+        labels: [],
+        metadata: missing_metadata,
+        dependencies: [],
+    }
+    assert missing_record.key() is .None
+}
+
+test "plan_beads reports dry-run actions and dependency plans without mutation" {
+    let update_key = BeadKey.new("a_update", .FailedCheck)
+    let update_issue = BeadIssue.new(update_key.clone(), "new title", "new desc")
+    let update_record = BeadRecord.from_issue("bead-a", update_issue.clone())
+    update_record.title = "old title"
+
+    let unchanged_key = BeadKey.new("b_same", .OpenDecision)
+    let unchanged_issue = BeadIssue.new(unchanged_key.clone(), "same", "same")
+    let unchanged_record = BeadRecord.from_issue("bead-b", unchanged_issue.clone())
+
+    let closed_key = BeadKey.new("c_closed", .ReadyQuery)
+    let closed_issue = BeadIssue.new(closed_key.clone(), "closed", "closed")
+    let closed_record = BeadRecord.from_issue("bead-c", closed_issue.clone())
+    closed_record.status = "closed"
+
+    let create_key = BeadKey.new("d_create", .SuspectDecision)
+    let create_issue = BeadIssue.new(create_key.clone(), "create", "create")
+
+    let provisional_key = BeadKey.new("e_prov", .OpenDecision)
+    let provisional_issue = BeadIssue.new(provisional_key.clone(), "prov", "prov")
+        .with_provisional(true)
+        .with_blocked_by(closed_key.clone())
+
+    let dependency_key = BeadKey.new("f_dep", .ReadyQuery)
+    let dependency_issue = BeadIssue.new(dependency_key.clone(), "dep", "dep")
+        .with_blocked_by(closed_key.clone())
+
+    let unknown_key = BeadKey.new("g_unknown", .ReadyQuery)
+    let unknown_dep = BeadKey.new("nope", .OpenDecision)
+    let unknown_issue = BeadIssue.new(unknown_key.clone(), "unknown", "unknown")
+        .with_blocked_by(unknown_dep.clone())
+
+    let already_key = BeadKey.new("h_already", .FailedCheck)
+    let already_issue = BeadIssue.new(already_key.clone(), "already", "already")
+        .with_blocked_by(closed_key.clone())
+    let already_record = BeadRecord.from_issue("bead-h", already_issue.clone())
+    already_record.dependencies.push("bead-c".clone())
+
+    let existing: Vec<BeadRecord> = [
+        update_record.clone(),
+        unchanged_record.clone(),
+        closed_record.clone(),
+        already_record.clone(),
+    ]
+    let issues: Vec<BeadIssue> = [
+        already_issue.clone(),
+        unknown_issue.clone(),
+        dependency_issue.clone(),
+        provisional_issue.clone(),
+        create_issue.clone(),
+        closed_issue.clone(),
+        unchanged_issue.clone(),
+        update_issue.clone(),
+    ]
+    let report = decided.plan_beads(issues, existing)
+    assert report.dry_run
+    assert report.issues.len() == 8
+    assert report.created == 0 && report.updated == 0 && report.reopened == 0
+    assert report.would_create == 4
+    assert report.would_update == 1
+    assert report.would_reopen == 1
+    assert report.unchanged == 2
+    assert report.dependencies_skipped_provisional == 1
+    assert report.dependencies_would_add == 2
+    assert report.dependencies_already_present == 1
+    assert report.dependencies_added == 0
+
+    let update_result = bead_test_result(report.clone(), "a_update:failed-check")
+    assert update_result.action == BeadAction.WouldUpdate
+    assert update_result.bead_id == .Some("bead-a")
+    let unchanged_result = bead_test_result(report.clone(), "b_same:open-decision")
+    assert unchanged_result.action == BeadAction.Unchanged
+    assert unchanged_result.bead_id == .Some("bead-b")
+    let closed_result = bead_test_result(report.clone(), "c_closed:ready-query")
+    assert closed_result.action == BeadAction.WouldReopen
+    assert closed_result.bead_id == .Some("bead-c")
+    let create_result = bead_test_result(report.clone(), "d_create:suspect-decision")
+    assert create_result.action == BeadAction.WouldCreate
+    assert create_result.bead_id is .None
+
+    let provisional_result = bead_test_result(report.clone(), "e_prov:open-decision")
+    assert provisional_result.action == BeadAction.WouldCreate
+    assert provisional_result.dependencies.len() == 1
+    assert provisional_result.dependencies[0].action == DependencyAction.SkippedProvisional
+    assert provisional_result.dependencies[0].blocker_bead_id == .Some("bead-c")
+
+    let dependency_result = bead_test_result(report.clone(), "f_dep:ready-query")
+    assert dependency_result.dependencies.len() == 1
+    assert dependency_result.dependencies[0].action == DependencyAction.WouldAdd
+    assert dependency_result.dependencies[0].blocker_bead_id == .Some("bead-c")
+
+    let unknown_result = bead_test_result(report.clone(), "g_unknown:ready-query")
+    assert unknown_result.dependencies.len() == 1
+    assert unknown_result.dependencies[0].action == DependencyAction.WouldAdd
+    assert unknown_result.dependencies[0].blocker_bead_id is .None
+    assert unknown_result.dependencies[0].blocker_key == unknown_dep
+
+    let already_result = bead_test_result(report.clone(), "h_already:failed-check")
+    assert already_result.action == BeadAction.Unchanged
+    assert already_result.dependencies.len() == 1
+    assert already_result.dependencies[0].action == DependencyAction.AlreadyPresent
+    assert already_result.dependencies[0].blocker_bead_id == .Some("bead-c")
+}
+
+test "sync_beads creates updates reopens and leaves unchanged beads alone" {
+    let update_key = BeadKey.new("a_update", .FailedCheck)
+    let update_issue = BeadIssue.new(update_key.clone(), "new title", "new desc")
+    let update_record = BeadRecord.from_issue("bead-a", update_issue.clone())
+    update_record.title = "old title"
+
+    let unchanged_key = BeadKey.new("b_same", .OpenDecision)
+    let unchanged_issue = BeadIssue.new(unchanged_key.clone(), "same", "same")
+    let unchanged_record = BeadRecord.from_issue("bead-b", unchanged_issue.clone())
+
+    let closed_key = BeadKey.new("c_closed", .ReadyQuery)
+    let closed_issue = BeadIssue.new(closed_key.clone(), "reopened", "reopened")
+    let closed_record = BeadRecord.from_issue("bead-c", closed_issue.clone())
+    closed_record.status = "closed"
+    closed_record.title = "old closed title"
+
+    let create_key = BeadKey.new("d_create", .SuspectDecision)
+    let create_issue = BeadIssue.new(create_key.clone(), "created", "created")
+
+    let seed: Vec<BeadRecord> = [update_record.clone(), unchanged_record.clone(), closed_record.clone()]
+    let issues: Vec<BeadIssue> = [create_issue.clone(), closed_issue.clone(), unchanged_issue.clone(), update_issue.clone()]
+    provide { BeadAdapter.Memory(seed) } {
+        let report = decided.sync_beads(issues, decided.BeadSyncOptions { dry_run: false })?
+        assert !report.dry_run
+        assert report.created == 1
+        assert report.updated == 1
+        assert report.reopened == 1
+        assert report.unchanged == 1
+        assert bead_test_result(report.clone(), "a_update:failed-check").action == BeadAction.Updated
+        assert bead_test_result(report.clone(), "b_same:open-decision").action == BeadAction.Unchanged
+        assert bead_test_result(report.clone(), "c_closed:ready-query").action == BeadAction.Reopened
+        let created_result = bead_test_result(report.clone(), "d_create:suspect-decision")
+        assert created_result.action == BeadAction.Created
+        assert created_result.bead_id == .Some("decided-fake-1")
+
+        let calls = BeadMemoryControl.calls()
+        let expected_calls: Vec<str> = [
+            "list",
+            "update bead-a a_update:failed-check",
+            "reopen bead-c",
+            "update bead-c c_closed:ready-query",
+            "create decided-fake-1 d_create:suspect-decision",
+        ]
+        assert calls == expected_calls
+
+        let beads = BeadMemoryControl.beads()
+        assert beads.len() == 4
+        let updated = bead_test_record(beads.clone(), "bead-a")
+        assert updated.title == "new title"
+        assert updated.description == "new desc"
+        let reopened = bead_test_record(beads.clone(), "bead-c")
+        assert reopened.status == "open"
+        assert reopened.title == "reopened"
+        let unchanged = bead_test_record(beads.clone(), "bead-b")
+        assert unchanged.title == "same"
+        let created = bead_test_record(beads.clone(), "decided-fake-1")
+        assert created.status == "open"
+        assert created.title == "created"
+    }
+}
+
+test "sync_beads dry-run lists without mutating the adapter" {
+    let update_key = BeadKey.new("a_update", .FailedCheck)
+    let update_issue = BeadIssue.new(update_key.clone(), "new", "new")
+    let update_record = BeadRecord.from_issue("bead-a", update_issue.clone())
+    update_record.title = "old"
+    let closed_key = BeadKey.new("b_closed", .ReadyQuery)
+    let closed_issue = BeadIssue.new(closed_key.clone(), "closed", "closed")
+    let closed_record = BeadRecord.from_issue("bead-b", closed_issue.clone())
+    closed_record.status = "closed"
+    let create_issue = BeadIssue.new(BeadKey.new("c_create", .OpenDecision), "create", "create")
+    let seed: Vec<BeadRecord> = [update_record.clone(), closed_record.clone()]
+    provide { BeadAdapter.Memory(seed) } {
+        let issues: Vec<BeadIssue> = [create_issue.clone(), closed_issue.clone(), update_issue.clone()]
+        let report = decided.sync_beads(issues, decided.BeadSyncOptions { dry_run: true })?
+        assert report.dry_run
+        assert report.created == 0 && report.updated == 0 && report.reopened == 0
+        assert report.would_create == 1
+        assert report.would_update == 1
+        assert report.would_reopen == 1
+        assert report.unchanged == 0
+        let calls = BeadMemoryControl.calls()
+        let expected_calls: Vec<str> = ["list"]
+        assert calls == expected_calls
+        let beads = BeadMemoryControl.beads()
+        assert beads.len() == 2
+        assert bead_test_record(beads.clone(), "bead-a").title == "old"
+        assert bead_test_record(beads.clone(), "bead-b").status == "closed"
+    }
+}
+
+test "sync_beads skips provisional dependencies and adds explicit dependencies" {
+    let blocker_key = BeadKey.new("blocker", .OpenDecision)
+    let blocker_issue = BeadIssue.new(blocker_key.clone(), "blocker", "blocker")
+    let blocker_record = BeadRecord.from_issue("blocker-existing", blocker_issue.clone())
+
+    let dependent_key = BeadKey.new("dependent", .ReadyQuery)
+    let dependent_issue = BeadIssue.new(dependent_key.clone(), "dependent", "dependent")
+        .with_blocked_by(blocker_key.clone())
+    let dependent_record = BeadRecord.from_issue("dependent-existing", dependent_issue.clone())
+    dependent_record.dependencies.push("blocker-existing".clone())
+
+    let provisional_key = BeadKey.new("prov", .OpenDecision)
+    let provisional_issue = BeadIssue.new(provisional_key.clone(), "prov", "prov")
+        .with_provisional(true)
+        .with_blocked_by(blocker_key.clone())
+
+    let release_key = BeadKey.new("release", .ReadyQuery)
+    let release_issue = BeadIssue.new(release_key.clone(), "release", "release")
+        .with_blocked_by(blocker_key.clone())
+
+    let seed: Vec<BeadRecord> = [blocker_record.clone(), dependent_record.clone()]
+    let issues: Vec<BeadIssue> = [release_issue.clone(), provisional_issue.clone(), dependent_issue.clone()]
+    provide { BeadAdapter.Memory(seed) } {
+        let report = decided.sync_beads(issues, decided.BeadSyncOptions { dry_run: false })?
+        assert report.created == 2
+        assert report.unchanged == 1
+        assert report.dependencies_added == 1
+        assert report.dependencies_already_present == 1
+        assert report.dependencies_skipped_provisional == 1
+
+        let dependent_result = bead_test_result(report.clone(), "dependent:ready-query")
+        assert dependent_result.action == BeadAction.Unchanged
+        assert dependent_result.dependencies.len() == 1
+        assert dependent_result.dependencies[0].action == DependencyAction.AlreadyPresent
+        assert dependent_result.dependencies[0].blocker_bead_id == .Some("blocker-existing")
+
+        let provisional_result = bead_test_result(report.clone(), "prov:open-decision")
+        assert provisional_result.action == BeadAction.Created
+        assert provisional_result.bead_id == .Some("decided-fake-1")
+        assert provisional_result.dependencies.len() == 1
+        assert provisional_result.dependencies[0].action == DependencyAction.SkippedProvisional
+        assert provisional_result.dependencies[0].blocker_bead_id == .Some("blocker-existing")
+
+        let release_result = bead_test_result(report.clone(), "release:ready-query")
+        assert release_result.action == BeadAction.Created
+        assert release_result.bead_id == .Some("decided-fake-2")
+        assert release_result.dependencies.len() == 1
+        assert release_result.dependencies[0].action == DependencyAction.Added
+        assert release_result.dependencies[0].blocker_bead_id == .Some("blocker-existing")
+
+        let calls = BeadMemoryControl.calls()
+        let expected_calls: Vec<str> = [
+            "list",
+            "create decided-fake-1 prov:open-decision",
+            "create decided-fake-2 release:ready-query",
+            "dep decided-fake-2 blocked-by blocker-existing",
+        ]
+        assert calls == expected_calls
+
+        let beads = BeadMemoryControl.beads()
+        let provisional_record = bead_test_record(beads.clone(), "decided-fake-1")
+        assert provisional_record.dependencies.len() == 0
+        let release_record = bead_test_record(beads.clone(), "decided-fake-2")
+        assert release_record.dependencies.len() == 1
+        assert release_record.dependencies[0] == "blocker-existing"
+    }
+}
+
+test "sync_beads fails on unknown non-provisional dependency" {
+    let key = BeadKey.new("x", .ReadyQuery)
+    let missing = BeadKey.new("missing", .OpenDecision)
+    let issue = BeadIssue.new(key.clone(), "x", "x").with_blocked_by(missing.clone())
+    let seed: Vec<BeadRecord> = []
+    let issues: Vec<BeadIssue> = [issue.clone()]
+    provide { BeadAdapter.Memory(seed) } {
+        let result = try decided.sync_beads(issues, decided.BeadSyncOptions { dry_run: false })
+        assert result.is_err()
+        match result {
+            .Err(e) => match e {
+                .UnknownDependency { key: error_key, dependency } => {
+                    assert error_key.dedup_key() == "x:ready-query"
+                    assert dependency.dedup_key() == "missing:open-decision"
+                },
+                _ => assert false,
+            },
+            .Ok(_) => assert false,
+        }
+        assert BeadError.describe(BeadError.Adapter { message: "boom".clone() }) == "beads adapter error: boom"
+    }
+}
+
+test "parse_bead_list_json handles arrays objects metadata labels priority and dependencies" {
+    let list_json = r#"[
+      {
+        "id": "bd-1",
+        "status": "open",
+        "title": "T1",
+        "description": "D1",
+        "issue_type": "decision",
+        "priority": 1,
+        "acceptance_criteria": "crit",
+        "labels": ["a", "b"],
+        "metadata": {
+          "decided.note_id": "n1",
+          "decided.issue_kind": "open-decision",
+          "decided.provisional": true,
+          "count": 2
+        },
+        "dependencies": [
+          "blocker-1",
+          {"id": "blocker-2", "type": "blocks"},
+          {"id": "blocker-3", "dependency_type": "depends_on"},
+          {"id": "blocker-4", "type": "related"}
+        ]
+      },
+      {
+        "id": "bd-2",
+        "priority": "P1",
+        "acceptance": "alt",
+        "labels": "x, y ,,z",
+        "metadata": "{\"decided.note_id\":\"n2\",\"decided.issue_kind\":\"ready-query\",\"flag\":false}",
+        "dependencies": [
+          {"id": "b5", "type": "blocked-by"},
+          {"id": "b6", "type": "depends-on"}
+        ]
+      }
+    ]"#
+    let records = decided.parse_bead_list_json(list_json)?
+    assert records.len() == 2
+    let first = records[0].clone()
+    assert first.id == "bd-1"
+    assert first.status == "open"
+    assert first.title == "T1"
+    assert first.description == "D1"
+    assert first.issue_type == "decision"
+    assert first.priority == "1"
+    assert first.acceptance == .Some("crit")
+    assert first.labels.len() == 2 && first.labels[0] == "a" && first.labels[1] == "b"
+    assert first.metadata.get_cloned_str("decided.note_id") == .Some("n1")
+    assert first.metadata.get_cloned_str("decided.issue_kind") == .Some("open-decision")
+    assert first.metadata.get_cloned_str("decided.provisional") == .Some("true")
+    assert first.metadata.get_cloned_str("count") == .Some("2")
+    assert first.dependencies.len() == 3
+    assert first.dependencies[0] == "blocker-1"
+    assert first.dependencies[1] == "blocker-2"
+    assert first.dependencies[2] == "blocker-3"
+    assert first.key() == .Some(BeadKey.new("n1", .OpenDecision))
+
+    let second = records[1].clone()
+    assert second.id == "bd-2"
+    assert second.status == "open"
+    assert second.title == ""
+    assert second.description == ""
+    assert second.issue_type == "task"
+    assert second.priority == "P1"
+    assert second.acceptance == .Some("alt")
+    assert second.labels.len() == 3 && second.labels[0] == "x" && second.labels[1] == "y" && second.labels[2] == "z"
+    assert second.metadata.get_cloned_str("decided.note_id") == .Some("n2")
+    assert second.metadata.get_cloned_str("decided.issue_kind") == .Some("ready-query")
+    assert second.metadata.get_cloned_str("flag") == .Some("false")
+    assert second.dependencies.len() == 2
+    assert second.dependencies[0] == "b5"
+    assert second.dependencies[1] == "b6"
+    assert second.key() == .Some(BeadKey.new("n2", .ReadyQuery))
+
+    let object_list = decided.parse_bead_list_json("{\"issues\":[{\"id\":\"a\",\"metadata\":{}},{\"id\":\"b\"}]}")?
+    assert object_list.len() == 2
+    assert object_list[0].id == "a"
+    assert object_list[1].id == "b"
+    let single = decided.parse_bead_list_json("{\"id\":\"solo\",\"metadata\":{}}")?
+    assert single.len() == 1
+    assert single[0].id == "solo"
+    let skipped = decided.parse_bead_list_json("[1, {\"id\":\"ok\"}, {\"no_id\":true}]")?
+    assert skipped.len() == 1
+    assert skipped[0].id == "ok"
+    let invalid = try decided.parse_bead_list_json("not json")
+    assert invalid.is_err()
+    match invalid {
+        .Err(e) => match e {
+            .Adapter { message } => assert message.contains("invalid JSON from bd list"),
+            _ => assert false,
+        },
+        .Ok(_) => assert false,
+    }
+}
+
+test "parse_bead_created_id reads object and array id forms" {
+    assert decided.parse_bead_created_id("{\"id\":\"bd-9\"}")? == .Some("bd-9")
+    assert decided.parse_bead_created_id("[{\"id\":\"bd-10\"}]")? == .Some("bd-10")
+    assert decided.parse_bead_created_id("{}")? is .None
+    assert decided.parse_bead_created_id("[]")? is .None
+    let invalid = try decided.parse_bead_created_id("nope")
+    assert invalid.is_err()
+    match invalid {
+        .Err(e) => match e {
+            .Adapter { message } => assert message.contains("invalid JSON from bd create"),
+            _ => assert false,
+        },
+        .Ok(_) => assert false,
+    }
+}
+
+test "bd command args and metadata json are deterministic" {
+    let issue = BeadIssue.new(BeadKey.for_artifact("note", "chart"), "title", "desc")
+        .with_human_acceptance_gate(true)
+        .with_provisional(false)
+        .with_priority("P1")
+        .with_acceptance("accept me")
+        .with_label("one")
+        .with_label("two")
+        .with_metadata("zzz", "last")
+        .with_metadata("aaa", "first")
+    let metadata_json = decided.bead_metadata_json(issue.metadata())
+    assert metadata_json == r#"{"aaa":"first","decided.acceptance_gate":"human","decided.artifact_name":"chart","decided.dedup_key":"note:artifact-provenance:chart","decided.human_acceptance_gate":"true","decided.issue_kind":"artifact-provenance","decided.note_id":"note","decided.provisional":"false","zzz":"last"}"#
+
+    let list_args = decided.bd_list_args()
+    let expected_list: Vec<str> = ["list", "--json", "--all", "--flat", "--has-metadata-key", "decided.dedup_key"]
+    assert list_args == expected_list
+
+    let create_args = decided.bd_create_args(issue.clone())
+    let expected_create_prefix: Vec<str> = [
+        "create",
+        "--json",
+        "--title",
+        "title",
+        "--description",
+        "desc",
+        "--type",
+        "task",
+        "--priority",
+        "P1",
+        "--metadata",
+        metadata_json.clone(),
+        "--acceptance",
+        "accept me",
+        "--labels",
+        "one,two",
+    ]
+    assert create_args == expected_create_prefix
+
+    let update_args = decided.bd_update_args("bd-1", issue.clone())
+    let expected_update_prefix: Vec<str> = [
+        "update",
+        "bd-1",
+        "--json",
+        "--title",
+        "title",
+        "--description",
+        "desc",
+        "--type",
+        "task",
+        "--priority",
+        "P1",
+        "--acceptance",
+        "accept me",
+        "--set-metadata",
+        "aaa=first",
+        "--set-metadata",
+        "decided.acceptance_gate=human",
+        "--set-metadata",
+        "decided.artifact_name=chart",
+        "--set-metadata",
+        "decided.dedup_key=note:artifact-provenance:chart",
+        "--set-metadata",
+        "decided.human_acceptance_gate=true",
+        "--set-metadata",
+        "decided.issue_kind=artifact-provenance",
+        "--set-metadata",
+        "decided.note_id=note",
+        "--set-metadata",
+        "decided.provisional=false",
+        "--set-metadata",
+        "zzz=last",
+    ]
+    assert update_args == expected_update_prefix
+
+    let reopen_args = decided.bd_reopen_args("bd-1", "still present")
+    let expected_reopen: Vec<str> = ["reopen", "bd-1", "--reason", "still present"]
+    assert reopen_args == expected_reopen
+    let dep_args = decided.bd_dep_add_args("blocked", "blocker")
+    let expected_dep: Vec<str> = ["dep", "add", "blocked", "blocker"]
+    assert dep_args == expected_dep
+    let close_args = decided.bd_close_args("bd-1", "reason")
+    let expected_close: Vec<str> = ["close", "bd-1", "--reason", "reason"]
+    assert close_args == expected_close
+}

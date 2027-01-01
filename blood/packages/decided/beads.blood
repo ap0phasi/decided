@@ -1,0 +1,1454 @@
+namespace decided
+
+pub const METADATA_DEDUP_KEY: str = "decided.dedup_key"
+pub const METADATA_NOTE_ID: str = "decided.note_id"
+pub const METADATA_ISSUE_KIND: str = "decided.issue_kind"
+pub const METADATA_HUMAN_GATE: str = "decided.human_acceptance_gate"
+pub const METADATA_ACCEPTANCE_GATE: str = "decided.acceptance_gate"
+pub const METADATA_PROVISIONAL: str = "decided.provisional"
+pub const METADATA_CHECK_NAME: str = "decided.check_name"
+pub const METADATA_PROOF_RESULT: str = "decided.proof_result"
+pub const METADATA_ARTIFACT_NAME: str = "decided.artifact_name"
+pub const METADATA_ARTIFACT_RESULT: str = "decided.artifact_result"
+
+@derive(Copy, Show, Eq, Ord, Hash)
+pub enum BeadIssueKind {
+    OpenDecision,
+    FailedCheck,
+    SuspectDecision,
+    ReadyQuery,
+    FailedProof,
+    ArtifactProvenance,
+}
+
+pub fn BeadIssueKind.as_str(kind: BeadIssueKind) -> str {
+    match kind {
+        .OpenDecision => "open-decision",
+        .FailedCheck => "failed-check",
+        .SuspectDecision => "suspect-decision",
+        .ReadyQuery => "ready-query",
+        .FailedProof => "failed-proof",
+        .ArtifactProvenance => "artifact-provenance",
+    }
+}
+
+pub fn BeadIssueKind.parse(value: str) -> Option<BeadIssueKind> {
+    if value == "open-decision" {
+        .Some(.OpenDecision)
+    } else if value == "failed-check" {
+        .Some(.FailedCheck)
+    } else if value == "suspect-decision" {
+        .Some(.SuspectDecision)
+    } else if value == "ready-query" {
+        .Some(.ReadyQuery)
+    } else if value == "failed-proof" {
+        .Some(.FailedProof)
+    } else if value == "artifact-provenance" {
+        .Some(.ArtifactProvenance)
+    } else {
+        .None
+    }
+}
+
+@derive(Eq, Ord, Hash)
+pub struct BeadKey {
+    pub note_id: str,
+    pub issue_kind: BeadIssueKind,
+    pub check_name: Option<str> = .None,
+    pub artifact_name: Option<str> = .None,
+}
+
+impl std.Show for BeadKey {
+    fn show(key: Self, mut s: str) {
+        s.push(key.dedup_key())
+    }
+}
+
+pub fn BeadKey.new(note_id: str, issue_kind: BeadIssueKind) -> BeadKey {
+    BeadKey {
+        note_id: note_id.clone(),
+        issue_kind,
+        check_name: .None,
+        artifact_name: .None,
+    }
+}
+
+pub fn BeadKey.for_failed_proof(note_id: str, check_name: str) -> BeadKey {
+    BeadKey.new(note_id.clone(), BeadIssueKind.FailedProof).with_check_name(check_name.clone())
+}
+
+pub fn BeadKey.for_artifact(note_id: str, artifact_name: str) -> BeadKey {
+    BeadKey.new(note_id.clone(), BeadIssueKind.ArtifactProvenance).with_artifact_name(artifact_name.clone())
+}
+
+pub fn BeadKey.with_check_name(key: BeadKey, check_name: str) -> BeadKey {
+    let out = key.clone()
+    out.check_name = .Some(check_name.clone())
+    out
+}
+
+pub fn BeadKey.with_artifact_name(key: BeadKey, artifact_name: str) -> BeadKey {
+    let out = key.clone()
+    out.artifact_name = .Some(artifact_name.clone())
+    out
+}
+
+pub fn BeadKey.dedup_key(key: BeadKey) -> str {
+    if key.issue_kind == BeadIssueKind.FailedProof {
+        if key.check_name is .Some(check_name) {
+            let out = key.note_id.clone()
+            out.push(":")
+            out.push(BeadIssueKind.as_str(key.issue_kind))
+            out.push(":")
+            out.push(check_name.clone())
+            return out
+        }
+    }
+    if key.issue_kind == BeadIssueKind.ArtifactProvenance {
+        if key.artifact_name is .Some(artifact_name) {
+            let out = key.note_id.clone()
+            out.push(":")
+            out.push(BeadIssueKind.as_str(key.issue_kind))
+            out.push(":")
+            out.push(artifact_name.clone())
+            return out
+        }
+    }
+    let out = key.note_id.clone()
+    out.push(":")
+    out.push(BeadIssueKind.as_str(key.issue_kind))
+    out
+}
+
+pub fn BeadKey.to_str(key: BeadKey) -> str {
+    key.dedup_key()
+}
+
+pub struct BeadIssue {
+    pub key: BeadKey,
+    pub title: str,
+    pub description: str,
+    pub issue_type: str,
+    pub priority: str,
+    pub acceptance: Option<str>,
+    pub labels: Vec<str>,
+    pub human_acceptance_gate: bool,
+    pub provisional: bool,
+    pub blocked_by: Vec<BeadKey>,
+    pub extra_metadata: Map<str, str>,
+}
+
+pub fn BeadIssue.new(key: BeadKey, title: str, description: str) -> BeadIssue {
+    BeadIssue {
+        key: key.clone(),
+        title: title.clone(),
+        description: description.clone(),
+        issue_type: "task".clone(),
+        priority: "2".clone(),
+        acceptance: .None,
+        labels: [],
+        human_acceptance_gate: false,
+        provisional: false,
+        blocked_by: [],
+        extra_metadata: Map.new<str, str>(),
+    }
+}
+
+pub fn BeadIssue.with_human_acceptance_gate(issue: BeadIssue, required: bool) -> BeadIssue {
+    let out = issue.clone()
+    out.human_acceptance_gate = required
+    out
+}
+
+pub fn BeadIssue.with_provisional(issue: BeadIssue, provisional: bool) -> BeadIssue {
+    let out = issue.clone()
+    out.provisional = provisional
+    out
+}
+
+pub fn BeadIssue.with_issue_type(issue: BeadIssue, issue_type: str) -> BeadIssue {
+    let out = issue.clone()
+    out.issue_type = issue_type.clone()
+    out
+}
+
+pub fn BeadIssue.with_priority(issue: BeadIssue, priority: str) -> BeadIssue {
+    let out = issue.clone()
+    out.priority = priority.clone()
+    out
+}
+
+pub fn BeadIssue.with_acceptance(issue: BeadIssue, acceptance: str) -> BeadIssue {
+    let out = issue.clone()
+    out.acceptance = .Some(acceptance.clone())
+    out
+}
+
+pub fn BeadIssue.with_label(issue: BeadIssue, label: str) -> BeadIssue {
+    let out = issue.clone()
+    out.labels.push(label.clone())
+    out
+}
+
+pub fn BeadIssue.with_blocked_by(issue: BeadIssue, dependency: BeadKey) -> BeadIssue {
+    let out = issue.clone()
+    out.blocked_by.push(dependency.clone())
+    out
+}
+
+pub fn BeadIssue.with_metadata(issue: BeadIssue, key: str, value: str) -> BeadIssue {
+    let out = issue.clone()
+    out.extra_metadata.insert(key.clone(), value.clone())
+    out
+}
+
+pub fn BeadIssue.metadata(issue: BeadIssue) -> Map<str, str> {
+    let metadata = issue.extra_metadata.clone()
+    metadata.insert(METADATA_NOTE_ID.clone(), issue.key.note_id.clone())
+    metadata.insert(METADATA_ISSUE_KIND.clone(), BeadIssueKind.as_str(issue.key.issue_kind))
+    metadata.insert(METADATA_DEDUP_KEY.clone(), issue.key.dedup_key())
+    metadata.insert(
+        METADATA_HUMAN_GATE.clone(),
+        if issue.human_acceptance_gate { "true" } else { "false" },
+    )
+    metadata.insert(
+        METADATA_ACCEPTANCE_GATE.clone(),
+        if issue.human_acceptance_gate { "human" } else { "none" },
+    )
+    metadata.insert(
+        METADATA_PROVISIONAL.clone(),
+        if issue.provisional { "true" } else { "false" },
+    )
+    if issue.key.check_name is .Some(check_name) {
+        metadata.insert(METADATA_CHECK_NAME.clone(), check_name.clone())
+    }
+    if issue.key.artifact_name is .Some(artifact_name) {
+        metadata.insert(METADATA_ARTIFACT_NAME.clone(), artifact_name.clone())
+    }
+    metadata
+}
+
+pub struct BeadRecord {
+    pub id: str,
+    pub status: str,
+    pub title: str,
+    pub description: str,
+    pub issue_type: str,
+    pub priority: str,
+    pub acceptance: Option<str>,
+    pub labels: Vec<str>,
+    pub metadata: Map<str, str>,
+    pub dependencies: Vec<str>,
+}
+
+pub fn BeadRecord.from_issue(id: str, issue: BeadIssue) -> BeadRecord {
+    BeadRecord {
+        id: id.clone(),
+        status: "open".clone(),
+        title: issue.title.clone(),
+        description: issue.description.clone(),
+        issue_type: issue.issue_type.clone(),
+        priority: issue.priority.clone(),
+        acceptance: issue.acceptance.clone(),
+        labels: issue.labels.clone(),
+        metadata: issue.metadata(),
+        dependencies: [],
+    }
+}
+
+priv fn bead_strip_prefix(value: str, prefix: str) -> Option<str> {
+    if value.starts_with(prefix) {
+        return .Some(value[prefix.len()..value.len()].clone())
+    }
+    .None
+}
+
+pub fn BeadRecord.key(record: BeadRecord) -> Option<BeadKey> {
+    let note_opt = record.metadata.get_cloned_str(METADATA_NOTE_ID)
+    if note_opt is .None {
+        return .None
+    }
+    let note_id = note_opt ?? ""
+    let kind_opt = record.metadata.get_cloned_str(METADATA_ISSUE_KIND)
+    if kind_opt is .None {
+        return .None
+    }
+    let parsed = BeadIssueKind.parse(kind_opt ?? "")
+    if parsed is .None {
+        return .None
+    }
+    let kind = parsed ?? .OpenDecision
+    let key = BeadKey.new(note_id.clone(), kind)
+    if kind == BeadIssueKind.FailedProof {
+        let check_name: Option<str> = .None
+        let meta_check = record.metadata.get_cloned_str(METADATA_CHECK_NAME)
+        if meta_check is .Some(found) {
+            check_name = .Some(found.clone())
+        } else {
+            let dedup_opt = record.metadata.get_cloned_str(METADATA_DEDUP_KEY)
+            if dedup_opt is .Some(dedup) {
+                let prefix = note_id.clone()
+                prefix.push(":")
+                prefix.push(BeadIssueKind.as_str(kind))
+                prefix.push(":")
+                check_name = bead_strip_prefix(dedup.clone(), prefix.clone())
+            }
+        }
+        if check_name is .Some(check_name_value) {
+            return .Some(key.with_check_name(check_name_value.clone()))
+        }
+        return .Some(key)
+    }
+    if kind == BeadIssueKind.ArtifactProvenance {
+        let artifact_name: Option<str> = .None
+        let meta_artifact = record.metadata.get_cloned_str(METADATA_ARTIFACT_NAME)
+        if meta_artifact is .Some(found) {
+            artifact_name = .Some(found.clone())
+        } else {
+            let dedup_opt = record.metadata.get_cloned_str(METADATA_DEDUP_KEY)
+            if dedup_opt is .Some(dedup) {
+                let prefix = note_id.clone()
+                prefix.push(":")
+                prefix.push(BeadIssueKind.as_str(kind))
+                prefix.push(":")
+                artifact_name = bead_strip_prefix(dedup.clone(), prefix.clone())
+            }
+        }
+        if artifact_name is .Some(artifact_name_value) {
+            return .Some(key.with_artifact_name(artifact_name_value.clone()))
+        }
+        return .Some(key)
+    }
+    .Some(key)
+}
+
+pub fn BeadRecord.is_closed(record: BeadRecord) -> bool {
+    record.status == "closed" || record.status == "done"
+}
+
+pub service BeadAdapter {
+    fn list_beads() -> Vec<BeadRecord> fails { BeadError }
+    fn create_bead(issue: BeadIssue) -> BeadRecord fails { BeadError }
+    fn update_bead(bead_id: str, issue: BeadIssue) fails { BeadError }
+    fn reopen_bead(bead_id: str, reason: str) fails { BeadError }
+    fn add_dependency(blocked_bead_id: str, blocker_bead_id: str) fails { BeadError }
+    fn close_bead(bead_id: str, reason: str) fails { BeadError }
+}
+
+@derive(Show, Eq)
+pub enum BeadError {
+    Adapter { message: str },
+    UnknownDependency { key: BeadKey, dependency: BeadKey },
+}
+
+pub fn BeadError.describe(e: BeadError) -> str {
+    match e {
+        .Adapter { message } => "beads adapter error: $message",
+        .UnknownDependency { key, dependency } => {
+            let out = "issue `"
+            out.push(key.dedup_key())
+            out.push("` depends on unknown Bead key `")
+            out.push(dependency.dedup_key())
+            out.push("`")
+            out
+        },
+    }
+}
+
+@derive(Copy, Show, Eq)
+pub struct BeadSyncOptions {
+    pub dry_run: bool = false,
+}
+
+@derive(Copy, Show, Eq)
+pub enum BeadAction {
+    Created,
+    Updated,
+    Reopened,
+    Unchanged,
+    WouldCreate,
+    WouldUpdate,
+    WouldReopen,
+}
+
+pub fn BeadAction.as_str(action: BeadAction) -> str {
+    match action {
+        .Created => "created",
+        .Updated => "updated",
+        .Reopened => "reopened",
+        .Unchanged => "unchanged",
+        .WouldCreate => "would_create",
+        .WouldUpdate => "would_update",
+        .WouldReopen => "would_reopen",
+    }
+}
+
+@derive(Copy, Show, Eq)
+pub enum DependencyAction {
+    Added,
+    AlreadyPresent,
+    WouldAdd,
+    SkippedProvisional,
+}
+
+pub fn DependencyAction.as_str(action: DependencyAction) -> str {
+    match action {
+        .Added => "added",
+        .AlreadyPresent => "already_present",
+        .WouldAdd => "would_add",
+        .SkippedProvisional => "skipped_provisional",
+    }
+}
+
+@derive(Show, Eq)
+pub struct BeadDependencyResult {
+    pub blocker_key: BeadKey,
+    pub blocker_bead_id: Option<str>,
+    pub action: DependencyAction,
+}
+
+@derive(Show, Eq)
+pub struct BeadIssueResult {
+    pub key: BeadKey,
+    pub bead_id: Option<str>,
+    pub action: BeadAction,
+    pub dependencies: Vec<BeadDependencyResult>,
+}
+
+@derive(Show, Eq)
+pub struct BeadSyncReport {
+    pub dry_run: bool,
+    pub issues: Vec<BeadIssueResult>,
+    pub created: u64,
+    pub updated: u64,
+    pub reopened: u64,
+    pub unchanged: u64,
+    pub would_create: u64,
+    pub would_update: u64,
+    pub would_reopen: u64,
+    pub dependencies_added: u64,
+    pub dependencies_already_present: u64,
+    pub dependencies_would_add: u64,
+    pub dependencies_skipped_provisional: u64,
+}
+
+priv fn beads_empty_report(dry_run: bool) -> BeadSyncReport {
+    BeadSyncReport {
+        dry_run,
+        issues: [],
+        created: 0,
+        updated: 0,
+        reopened: 0,
+        unchanged: 0,
+        would_create: 0,
+        would_update: 0,
+        would_reopen: 0,
+        dependencies_added: 0,
+        dependencies_already_present: 0,
+        dependencies_would_add: 0,
+        dependencies_skipped_provisional: 0,
+    }
+}
+
+priv fn beads_unique_issues(issues: Vec<BeadIssue>) -> Vec<BeadIssue> {
+    let out: Vec<BeadIssue> = []
+    for issue in issues {
+        let dedup = issue.key.dedup_key()
+        let found: Option<u64> = .None
+        for i in 0..out.len() {
+            if out[i].key.dedup_key() == dedup {
+                found = .Some(i)
+                break
+            }
+        }
+        if found is .Some(index) {
+            out[index] = issue.clone()
+        } else {
+            out.push(issue.clone())
+        }
+    }
+    out.sort_by(|a: BeadIssue, b: BeadIssue| -> std.Ordering { a.key.cmp(b.key) })
+    out
+}
+
+priv fn beads_find_by_key(records: Vec<BeadRecord>, key: BeadKey) -> Option<BeadRecord> {
+    for record in records {
+        let record_key_opt = record.key()
+        if record_key_opt is .Some(record_key) {
+            if record_key == key {
+                return .Some(record.clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn beads_find_by_id(records: Vec<BeadRecord>, id: str) -> Option<BeadRecord> {
+    for record in records {
+        if record.id == id {
+            return .Some(record.clone())
+        }
+    }
+    .None
+}
+
+priv fn beads_record_differs(record: BeadRecord, issue: BeadIssue) -> bool {
+    if record.title != issue.title
+        || record.description != issue.description
+        || record.issue_type != issue.issue_type
+        || record.priority != issue.priority
+        || record.acceptance != issue.acceptance
+    {
+        return true
+    }
+    for label in record.labels {
+        if !issue.labels.contains(label) {
+            return true
+        }
+    }
+    for label in issue.labels {
+        if !record.labels.contains(label) {
+            return true
+        }
+    }
+    let expected_metadata = issue.metadata()
+    let keys = expected_metadata.keys()
+    for key in keys {
+        let expected = expected_metadata.get_cloned_str(key.clone())
+        let actual = record.metadata.get_cloned_str(key.clone())
+        if expected != actual {
+            return true
+        }
+    }
+    false
+}
+
+priv fn beads_blocker_id(
+    report: BeadSyncReport,
+    existing: Vec<BeadRecord>,
+    dependency: BeadKey,
+) -> Option<str> {
+    for result in report.issues {
+        if result.key == dependency {
+            if result.bead_id is .Some(found) {
+                return .Some(found.clone())
+            }
+        }
+    }
+    match beads_find_by_key(existing, dependency) {
+        .Some(record) => .Some(record.id.clone()),
+        .None => .None,
+    }
+}
+
+priv fn beads_dep_already_present(
+    existing: Vec<BeadRecord>,
+    blocked_id_opt: Option<str>,
+    blocker_id: str,
+) -> bool {
+    if blocked_id_opt is .Some(blocked_id) {
+        match beads_find_by_id(existing, blocked_id.clone()) {
+            .Some(record) => return record.dependencies.contains(blocker_id),
+            .None => return false,
+        }
+    }
+    false
+}
+
+pub fn plan_beads(issues: Vec<BeadIssue>, existing: Vec<BeadRecord>) -> BeadSyncReport {
+    let issue_list = beads_unique_issues(issues)
+    let report = beads_empty_report(true)
+    for issue in issue_list {
+        let key = issue.key.clone()
+        let action = BeadAction.Unchanged
+        let bead_id: Option<str> = .None
+        let existing_opt = beads_find_by_key(existing, key.clone())
+        if existing_opt is .Some(record) {
+            bead_id = .Some(record.id.clone())
+            let differs = beads_record_differs(record.clone(), issue.clone())
+            if record.is_closed() {
+                action = BeadAction.WouldReopen
+                report.would_reopen += 1
+            } else if differs {
+                action = BeadAction.WouldUpdate
+                report.would_update += 1
+            } else {
+                action = BeadAction.Unchanged
+                report.unchanged += 1
+            }
+        } else {
+            action = BeadAction.WouldCreate
+            report.would_create += 1
+        }
+        report.issues.push(BeadIssueResult {
+            key: key.clone(),
+            bead_id,
+            action,
+            dependencies: [],
+        })
+    }
+
+    for i in 0..issue_list.len() {
+        let issue = issue_list[i].clone()
+        let blocked_id_opt = report.issues[i].bead_id.clone()
+        let dependency_results: Vec<BeadDependencyResult> = []
+        if issue.provisional {
+            for dependency in issue.blocked_by {
+                let blocker_id = beads_blocker_id(report.clone(), existing, dependency.clone())
+                report.dependencies_skipped_provisional += 1
+                dependency_results.push(BeadDependencyResult {
+                    blocker_key: dependency.clone(),
+                    blocker_bead_id: blocker_id,
+                    action: DependencyAction.SkippedProvisional,
+                })
+            }
+        } else {
+            for dependency in issue.blocked_by {
+                let blocker_opt = beads_blocker_id(report.clone(), existing, dependency.clone())
+                if blocker_opt is .None {
+                    report.dependencies_would_add += 1
+                    dependency_results.push(BeadDependencyResult {
+                        blocker_key: dependency.clone(),
+                        blocker_bead_id: .None,
+                        action: DependencyAction.WouldAdd,
+                    })
+                } else {
+                    let blocker_id = blocker_opt ?? ""
+                    let already_present = beads_dep_already_present(
+                        existing,
+                        blocked_id_opt.clone(),
+                        blocker_id.clone(),
+                    )
+                    if already_present {
+                        report.dependencies_already_present += 1
+                        dependency_results.push(BeadDependencyResult {
+                            blocker_key: dependency.clone(),
+                            blocker_bead_id: .Some(blocker_id.clone()),
+                            action: DependencyAction.AlreadyPresent,
+                        })
+                    } else {
+                        report.dependencies_would_add += 1
+                        dependency_results.push(BeadDependencyResult {
+                            blocker_key: dependency.clone(),
+                            blocker_bead_id: .Some(blocker_id.clone()),
+                            action: DependencyAction.WouldAdd,
+                        })
+                    }
+                }
+            }
+        }
+        report.issues[i].dependencies = dependency_results
+    }
+    report
+}
+
+pub fn sync_beads(
+    issues: Vec<BeadIssue>,
+    options: BeadSyncOptions,
+) -> BeadSyncReport needs { BeadAdapter } fails { BeadError } {
+    let existing = BeadAdapter.list_beads()?
+    if options.dry_run {
+        return plan_beads(issues, existing)
+    }
+    let issue_list = beads_unique_issues(issues)
+    let report = beads_empty_report(false)
+    for issue in issue_list {
+        let key = issue.key.clone()
+        let action = BeadAction.Unchanged
+        let bead_id: Option<str> = .None
+        let existing_opt = beads_find_by_key(existing, key.clone())
+        if existing_opt is .Some(record) {
+            bead_id = .Some(record.id.clone())
+            let differs = beads_record_differs(record.clone(), issue.clone())
+            if record.is_closed() {
+                BeadAdapter.reopen_bead(record.id.clone(), "Decided condition is still present")?
+                if differs {
+                    BeadAdapter.update_bead(record.id.clone(), issue.clone())?
+                }
+                action = BeadAction.Reopened
+                report.reopened += 1
+            } else if differs {
+                BeadAdapter.update_bead(record.id.clone(), issue.clone())?
+                action = BeadAction.Updated
+                report.updated += 1
+            } else {
+                action = BeadAction.Unchanged
+                report.unchanged += 1
+            }
+        } else {
+            let created = BeadAdapter.create_bead(issue.clone())?
+            bead_id = .Some(created.id.clone())
+            action = BeadAction.Created
+            report.created += 1
+        }
+        report.issues.push(BeadIssueResult {
+            key: key.clone(),
+            bead_id,
+            action,
+            dependencies: [],
+        })
+    }
+
+    for i in 0..issue_list.len() {
+        let issue = issue_list[i].clone()
+        let blocked_id_opt = report.issues[i].bead_id.clone()
+        let dependency_results: Vec<BeadDependencyResult> = []
+        if issue.provisional {
+            for dependency in issue.blocked_by {
+                let blocker_id = beads_blocker_id(report.clone(), existing, dependency.clone())
+                report.dependencies_skipped_provisional += 1
+                dependency_results.push(BeadDependencyResult {
+                    blocker_key: dependency.clone(),
+                    blocker_bead_id: blocker_id,
+                    action: DependencyAction.SkippedProvisional,
+                })
+            }
+        } else {
+            for dependency in issue.blocked_by {
+                let blocker_opt = beads_blocker_id(report.clone(), existing, dependency.clone())
+                if blocker_opt is .None {
+                    fail BeadError.UnknownDependency {
+                        key: issue.key.clone(),
+                        dependency: dependency.clone(),
+                    }
+                }
+                let blocker_id = blocker_opt ?? ""
+                let already_present = beads_dep_already_present(
+                    existing,
+                    blocked_id_opt.clone(),
+                    blocker_id.clone(),
+                )
+                if already_present {
+                    report.dependencies_already_present += 1
+                    dependency_results.push(BeadDependencyResult {
+                        blocker_key: dependency.clone(),
+                        blocker_bead_id: .Some(blocker_id.clone()),
+                        action: DependencyAction.AlreadyPresent,
+                    })
+                } else {
+                    if blocked_id_opt is .None {
+                        fail BeadError.Adapter {
+                            message: "missing resolved Bead ID for `${issue.key.dedup_key()}`",
+                        }
+                    }
+                    let blocked_id = blocked_id_opt ?? ""
+                    BeadAdapter.add_dependency(blocked_id.clone(), blocker_id.clone())?
+                    report.dependencies_added += 1
+                    dependency_results.push(BeadDependencyResult {
+                        blocker_key: dependency.clone(),
+                        blocker_bead_id: .Some(blocker_id.clone()),
+                        action: DependencyAction.Added,
+                    })
+                }
+            }
+        }
+        report.issues[i].dependencies = dependency_results
+    }
+    report
+}
+
+priv fn beads_append_queries(mut description: str, queries: Vec<QueryReport>) {
+    for query in queries {
+        description.push("- ")
+        description.push(query.kind.clone())
+        description.push(" `")
+        description.push(query.name.clone())
+        description.push("`: ")
+        description.push(query.status.clone())
+        if query.detail is .Some(detail) {
+            description.push(" (")
+            description.push(detail.clone())
+            description.push(")")
+        }
+        description.push("\n")
+    }
+}
+
+pub fn issues_from_check_report(report: CheckReport) -> Vec<BeadIssue> {
+    let issues: Vec<BeadIssue> = []
+    let seen: Vec<str> = []
+
+    for note_id in report.open_decisions {
+        let key = BeadKey.new(note_id.clone(), BeadIssueKind.OpenDecision)
+        if seen.contains(key.dedup_key()) {
+            continue
+        }
+        seen.push(key.dedup_key())
+        let status = report.statuses.get_cloned_str(note_id.clone()) ?? Status.Provisional
+        let description = "Open decision `"
+        description.push(note_id.clone())
+        description.push("` carries a human acceptance gate.\n\nStatus: ")
+        description.push(Status.as_str(status))
+        description.push("\n")
+        for note in report.notes {
+            if note.note_id == note_id {
+                beads_append_queries(mut description, note.queries.clone())
+                break
+            }
+        }
+        description.push(
+            "\nHuman acceptance gate: a person reviews the decision note and records acceptance with `decided accept` (or the configured acceptance API). Closing this Bead does not accept the decision.\n",
+        )
+        let title = "Open decision: "
+        title.push(note_id.clone())
+        title.push(" (human acceptance required)")
+        let acceptance = "Human reviews decision `"
+        acceptance.push(note_id.clone())
+        acceptance.push("` and records acceptance explicitly. Closing this Bead does not accept the decision.")
+        let issue = BeadIssue.new(key, title, description)
+            .with_issue_type("decision")
+            .with_human_acceptance_gate(true)
+            .with_provisional(true)
+            .with_acceptance(acceptance)
+            .with_label("decided")
+        issues.push(issue)
+    }
+
+    for note in report.notes {
+        let failed: Vec<QueryReport> = []
+        for query in note.queries.clone() {
+            if query.kind == "check" && query.status == "FAIL" {
+                failed.push(query.clone())
+            }
+        }
+        if failed.len() > 0 {
+            let key = BeadKey.new(note.note_id.clone(), BeadIssueKind.FailedCheck)
+            if !seen.contains(key.dedup_key()) {
+                seen.push(key.dedup_key())
+                let description = "SQL check failure for note `"
+                description.push(note.note_id.clone())
+                description.push("`.\n\nStatus: ")
+                description.push(Status.as_str(note.status))
+                description.push("\n")
+                for query in failed {
+                    description.push("- check `")
+                    description.push(query.name.clone())
+                    description.push("`: ")
+                    let detail = query.detail ?? "FAIL"
+                    description.push(detail.clone())
+                    description.push("\n")
+                }
+                description.push(
+                    "\nInvestigate the failing check or its data. Do not rewrite or loosen SQL queries to make a check pass; report failures as work items.\n",
+                )
+                let title = "Failed check: "
+                title.push(note.note_id.clone())
+                let issue = BeadIssue.new(key, title, description)
+                    .with_issue_type("task")
+                    .with_human_acceptance_gate(false)
+                    .with_provisional(note.status == Status.Provisional)
+                    .with_label("decided")
+                issues.push(issue)
+            }
+        }
+
+        for proof in note.proofs.clone() {
+            if proof.result == ProofResult.Pass {
+                continue
+            }
+            let key = BeadKey.for_failed_proof(note.note_id.clone(), proof.name.clone())
+            if seen.contains(key.dedup_key()) {
+                continue
+            }
+            seen.push(key.dedup_key())
+            let result_text = ProofResult.as_str(proof.result)
+            let detail = proof.detail ?? "no detail recorded"
+            let description = "Proof check `"
+            description.push(proof.name.clone())
+            description.push("` for note `")
+            description.push(note.note_id.clone())
+            description.push("` is ")
+            description.push(result_text.clone())
+            description.push(" (not PASS).\n\nStatus: ")
+            description.push(Status.as_str(note.status))
+            description.push("\n\n- note `")
+            description.push(note.note_id.clone())
+            description.push("`\n- check `")
+            description.push(proof.name.clone())
+            description.push("`\n- result `")
+            description.push(result_text.clone())
+            description.push("`\n- detail: ")
+            description.push(detail.clone())
+            description.push(
+                "\n\nRun `wiki prove` after fixing the underlying issue. Do not loosen or bypass the proof command or its sources; proof failures are reported as work items.\n",
+            )
+            let title = "Failed proof: "
+            title.push(note.note_id.clone())
+            title.push(" (")
+            title.push(proof.name.clone())
+            title.push(")")
+            let issue = BeadIssue.new(key, title, description)
+                .with_issue_type("task")
+                .with_human_acceptance_gate(false)
+                .with_provisional(note.status == Status.Provisional)
+                .with_label("decided")
+                .with_metadata(METADATA_CHECK_NAME.clone(), proof.name.clone())
+                .with_metadata(METADATA_PROOF_RESULT.clone(), result_text.clone())
+            issues.push(issue)
+        }
+
+        if note.status == Status.Suspect {
+            let key = BeadKey.new(note.note_id.clone(), BeadIssueKind.SuspectDecision)
+            if !seen.contains(key.dedup_key()) {
+                seen.push(key.dedup_key())
+                let description = "Decision `"
+                description.push(note.note_id.clone())
+                description.push("` is SUSPECT because something it rests on or is computed from is not OK.\n\nStatus: ")
+                description.push(Status.as_str(note.status))
+                description.push("\n")
+                beads_append_queries(mut description, note.queries.clone())
+                description.push(
+                    "\nReview the dependency chain and either resolve or re-accept the changed decision.\n",
+                )
+                let title = "Suspect decision: "
+                title.push(note.note_id.clone())
+                let issue = BeadIssue.new(key, title, description)
+                    .with_issue_type("task")
+                    .with_human_acceptance_gate(false)
+                    .with_label("decided")
+                issues.push(issue)
+            }
+        }
+
+        let ready: Vec<QueryReport> = []
+        for query in note.queries.clone() {
+            if query.kind == "ready" && query.status == "READY" {
+                ready.push(query.clone())
+            }
+        }
+        if ready.len() > 0 {
+            let key = BeadKey.new(note.note_id.clone(), BeadIssueKind.ReadyQuery)
+            if !seen.contains(key.dedup_key()) {
+                seen.push(key.dedup_key())
+                let description = "Ready query returned rows for note `"
+                description.push(note.note_id.clone())
+                description.push("`; there is input available to make the decision.\n\nStatus: ")
+                description.push(Status.as_str(note.status))
+                description.push("\n")
+                for query in ready {
+                    description.push("- ready `")
+                    description.push(query.name.clone())
+                    description.push("`: ")
+                    let detail = query.detail ?? "READY"
+                    description.push(detail.clone())
+                    description.push("\n")
+                }
+                description.push(
+                    "\nReview the ready query input and decide whether the wiki note should move from open to decided.\n",
+                )
+                let title = "Ready query: "
+                title.push(note.note_id.clone())
+                let issue = BeadIssue.new(key, title, description)
+                    .with_issue_type("task")
+                    .with_human_acceptance_gate(false)
+                    .with_provisional(note.status == Status.Provisional)
+                    .with_label("decided")
+                issues.push(issue)
+            }
+        }
+
+        for artifact in note.artifacts.clone() {
+            if artifact.result == ArtifactResult.Current {
+                continue
+            }
+            let key = BeadKey.for_artifact(note.note_id.clone(), artifact.name.clone())
+            if seen.contains(key.dedup_key()) {
+                continue
+            }
+            seen.push(key.dedup_key())
+            let result_text = ArtifactResult.as_str(artifact.result)
+            let detail = artifact.detail ?? "no detail recorded"
+            let description = "Artifact provenance for note `"
+            description.push(note.note_id.clone())
+            description.push("` artifact `")
+            description.push(artifact.name.clone())
+            description.push("` is ")
+            description.push(result_text.clone())
+            description.push(" (not CURRENT).\n\nStatus: ")
+            description.push(Status.as_str(note.status))
+            description.push("\n\n- note `")
+            description.push(note.note_id.clone())
+            description.push("`\n- artifact `")
+            description.push(artifact.name.clone())
+            description.push("`\n- result `")
+            description.push(result_text.clone())
+            description.push("`\n- detail: ")
+            description.push(detail.clone())
+            description.push("\n\nArtifact freshness is attention only: it never changes decision status or acceptance. Record provenance with `decided artifact record ")
+            description.push(note.note_id.clone())
+            description.push(" --name ")
+            description.push(artifact.name.clone())
+            description.push("` (Rust: `wiki artifact record ")
+            description.push(note.note_id.clone())
+            description.push(" --name ")
+            description.push(artifact.name.clone())
+            description.push("`). Do not hand-edit artifact locks or ledgers; regenerate them through the record command.\n")
+            let title = "Artifact provenance: "
+            title.push(note.note_id.clone())
+            title.push(" ")
+            title.push(artifact.name.clone())
+            title.push(" (")
+            title.push(result_text.clone())
+            title.push(")")
+            let issue = BeadIssue.new(key, title, description)
+                .with_issue_type("task")
+                .with_human_acceptance_gate(false)
+                .with_provisional(note.status == Status.Provisional)
+                .with_label("decided")
+                .with_metadata(METADATA_ARTIFACT_RESULT.clone(), result_text.clone())
+            issues.push(issue)
+        }
+    }
+
+    issues.sort_by(|a: BeadIssue, b: BeadIssue| -> std.Ordering { a.key.cmp(b.key) })
+    issues
+}
+
+priv fn bead_object_field(value: std.json.Value, key: str) -> Option<std.json.Value> {
+    match value {
+        .Object { keys, values } => {
+            let count = std.num.min(keys.len(), values.len())
+            for i in 0..count {
+                if keys[i] == key {
+                    return .Some(values[i].clone())
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn bead_object_str_field(value: std.json.Value, key: str) -> Option<str> {
+    let field = bead_object_field(value, key)
+    if field is .Some(found) {
+        match found {
+            .Str { value: text } => return .Some(text.clone()),
+            _ => return .None,
+        }
+    }
+    .None
+}
+
+priv fn bead_fill_metadata(
+    keys: buf<str>,
+    values: buf<std.json.Value>,
+    mut out: Map<str, str>,
+) {
+    let count = std.num.min(keys.len(), values.len())
+    for i in 0..count {
+        let key = keys[i].clone()
+        let item = values[i].clone()
+        let text = match item {
+            .Str { value } => value.clone(),
+            other => std.json.encode(other),
+        }
+        out.insert(key, text)
+    }
+}
+
+priv fn bead_parse_metadata(value: std.json.Value) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    match value {
+        .Object { keys, values } => bead_fill_metadata(keys, values, mut out),
+        .Str { value } => {
+            match try std.json.Value.parse(value.clone()) {
+                .Ok(parsed) => match parsed {
+                    .Object { keys, values } => bead_fill_metadata(keys, values, mut out),
+                    _ => {},
+                },
+                .Err(_) => {},
+            }
+        },
+        _ => {},
+    }
+    out
+}
+
+priv fn bead_parse_labels(value: Option<std.json.Value>) -> Vec<str> {
+    let out: Vec<str> = []
+    if value is .Some(found) {
+        match found {
+            .List { items } => {
+                let count = items.len()
+                for i in 0..count {
+                    match items.get(i) {
+                        .Str { value: text } => out.push(text.clone()),
+                        _ => {},
+                    }
+                }
+            },
+            .Str { value: text } => {
+                for part in text.split(",") {
+                    let trimmed = part.trim()
+                    if trimmed.len() > 0 {
+                        out.push(trimmed.clone())
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+    out
+}
+
+priv fn bead_parse_acceptance(value: std.json.Value) -> Option<str> {
+    let criteria = bead_object_field(value.clone(), "acceptance_criteria")
+    if criteria is .Some(found) {
+        match found {
+            .Str { value: text } => return .Some(text.clone()),
+            _ => return .None,
+        }
+    }
+    bead_object_str_field(value, "acceptance")
+}
+
+priv fn bead_dependency_type(item: std.json.Value) -> str {
+    let selected: Option<str> = match bead_object_field(item.clone(), "dependency_type") {
+        .Some(found) => match found {
+            .Str { value } => .Some(value.clone()),
+            _ => .None,
+        },
+        .None => bead_object_str_field(item, "type"),
+    }
+    selected ?? "blocks"
+}
+
+pub fn parse_bead_record_value(value: std.json.Value) -> Option<BeadRecord> {
+    match value {
+        .Object { .. } => {},
+        _ => return .None,
+    }
+    let id_opt = bead_object_str_field(value.clone(), "id")
+    if id_opt is .None {
+        return .None
+    }
+    let id = id_opt ?? ""
+    let status = bead_object_str_field(value.clone(), "status") ?? "open"
+    let title = bead_object_str_field(value.clone(), "title") ?? ""
+    let description = bead_object_str_field(value.clone(), "description") ?? ""
+    let issue_type = bead_object_str_field(value.clone(), "issue_type") ?? "task"
+    let priority: str = match bead_object_field(value.clone(), "priority") {
+        .Some(found) => match found {
+            .Str { value: text } => text.clone(),
+            .Number { value: number } => number.text.clone(),
+            _ => "2",
+        },
+        .None => "2",
+    }
+    let acceptance = bead_parse_acceptance(value.clone())
+    let labels = bead_parse_labels(bead_object_field(value.clone(), "labels"))
+    let metadata: Map<str, str> = match bead_object_field(value.clone(), "metadata") {
+        .Some(found) => bead_parse_metadata(found),
+        .None => Map.new<str, str>(),
+    }
+    let dependencies: Vec<str> = []
+    match bead_object_field(value, "dependencies") {
+        .Some(found) => match found {
+            .List { items } => {
+                let count = items.len()
+                for i in 0..count {
+                    let item = items.get(i).clone()
+                    let dependency_id_opt: Option<str> = match item.clone() {
+                        .Str { value: text } => .Some(text.clone()),
+                        .Object { .. } => bead_object_str_field(item.clone(), "id"),
+                        _ => .None,
+                    }
+                    if dependency_id_opt is .None {
+                        continue
+                    }
+                    let dependency_id = dependency_id_opt ?? ""
+                    let dependency_type = bead_dependency_type(item.clone())
+                    if dependency_type == "blocks"
+                        || dependency_type == "blocked-by"
+                        || dependency_type == "depends-on"
+                        || dependency_type == "depends_on"
+                    {
+                        if !dependencies.contains(dependency_id) {
+                            dependencies.push(dependency_id.clone())
+                        }
+                    }
+                }
+            },
+            _ => {},
+        },
+        .None => {},
+    }
+    dependencies.sort()
+    .Some(BeadRecord {
+        id,
+        status,
+        title,
+        description,
+        issue_type,
+        priority,
+        acceptance,
+        labels,
+        metadata,
+        dependencies,
+    })
+}
+
+pub fn parse_bead_list_json(text: str) -> Vec<BeadRecord> fails { BeadError } {
+    let parsed = match try std.json.Value.parse(text) {
+        .Ok(found) => found,
+        .Err(error) => fail BeadError.Adapter {
+            message: "invalid JSON from bd list: ${std.text.show(error)}",
+        },
+    }
+    let items: Vec<std.json.Value> = []
+    match parsed.clone() {
+        .List { items: list_items } => {
+            let count = list_items.len()
+            for i in 0..count {
+                items.push(list_items.get(i).clone())
+            }
+        },
+        .Object { .. } => {
+            let handled = false
+            let issues_field = bead_object_field(parsed.clone(), "issues")
+            if issues_field is .Some(found) {
+                match found {
+                    .List { items: list_items } => {
+                        let count = list_items.len()
+                        for i in 0..count {
+                            items.push(list_items.get(i).clone())
+                        }
+                        handled = true
+                    },
+                    _ => {},
+                }
+            }
+            if !handled {
+                items.push(parsed.clone())
+            }
+        },
+        _ => {},
+    }
+    let out: Vec<BeadRecord> = []
+    for item in items {
+        match parse_bead_record_value(item) {
+            .Some(record) => out.push(record),
+            .None => {},
+        }
+    }
+    out
+}
+
+pub fn parse_bead_created_id(output: str) -> Option<str> fails { BeadError } {
+    let parsed = match try std.json.Value.parse(output) {
+        .Ok(found) => found,
+        .Err(error) => fail BeadError.Adapter {
+            message: "invalid JSON from bd create: ${std.text.show(error)}",
+        },
+    }
+    let direct = bead_object_str_field(parsed.clone(), "id")
+    if direct is .Some(found) {
+        return .Some(found.clone())
+    }
+    match parsed {
+        .List { items } => {
+            let count = items.len()
+            if count > 0 {
+                let first = items.get(0).clone()
+                return bead_object_str_field(first, "id")
+            }
+        },
+        _ => {},
+    }
+    .None
+}
+
+pub fn bead_metadata_json(metadata: Map<str, str>) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    let keys = metadata.keys()
+    keys.sort()
+    for key in keys {
+        let value = metadata.get_cloned_str(key.clone()) ?? ""
+        w.field_str(key.clone(), value.clone())
+    }
+    w.end_object()
+    w.finish()
+}
+
+priv fn bead_sorted_metadata_pairs(metadata: Map<str, str>) -> Vec<(str, str)> {
+    let keys = metadata.keys()
+    keys.sort()
+    let out: Vec<(str, str)> = []
+    for key in keys {
+        let value = metadata.get_cloned_str(key.clone()) ?? ""
+        out.push((key.clone(), value.clone()))
+    }
+    out
+}
+
+pub fn bd_list_args() -> Vec<str> {
+    ["list", "--json", "--all", "--flat", "--has-metadata-key", METADATA_DEDUP_KEY]
+}
+
+pub fn bd_create_args(issue: BeadIssue) -> Vec<str> {
+    let metadata = issue.metadata()
+    let args: Vec<str> = [
+        "create",
+        "--json",
+        "--title",
+        issue.title.clone(),
+        "--description",
+        issue.description.clone(),
+        "--type",
+        issue.issue_type.clone(),
+        "--priority",
+        issue.priority.clone(),
+        "--metadata",
+        bead_metadata_json(metadata),
+    ]
+    if issue.acceptance is .Some(acceptance) {
+        args.push("--acceptance".clone())
+        args.push(acceptance.clone())
+    }
+    if issue.labels.len() > 0 {
+        args.push("--labels".clone())
+        args.push(std.text.join(issue.labels.clone(), ","))
+    }
+    args
+}
+
+pub fn bd_update_args(bead_id: str, issue: BeadIssue) -> Vec<str> {
+    let args: Vec<str> = [
+        "update",
+        bead_id.clone(),
+        "--json",
+        "--title",
+        issue.title.clone(),
+        "--description",
+        issue.description.clone(),
+        "--type",
+        issue.issue_type.clone(),
+        "--priority",
+        issue.priority.clone(),
+    ]
+    if issue.acceptance is .Some(acceptance) {
+        args.push("--acceptance".clone())
+        args.push(acceptance.clone())
+    }
+    let metadata = issue.metadata()
+    for pair in bead_sorted_metadata_pairs(metadata) {
+        args.push("--set-metadata".clone())
+        let item = pair.0.clone()
+        item.push("=")
+        item.push(pair.1.clone())
+        args.push(item)
+    }
+    args
+}
+
+pub fn bd_reopen_args(bead_id: str, reason: str) -> Vec<str> {
+    ["reopen", bead_id.clone(), "--reason", reason.clone()]
+}
+
+pub fn bd_dep_add_args(blocked_bead_id: str, blocker_bead_id: str) -> Vec<str> {
+    ["dep", "add", blocked_bead_id.clone(), blocker_bead_id.clone()]
+}
+
+pub fn bd_close_args(bead_id: str, reason: str) -> Vec<str> {
+    ["close", bead_id.clone(), "--reason", reason.clone()]
+}
+
+priv fn beads_run_bd(
+    binary: str,
+    root: str,
+    args: Vec<str>,
+) -> str needs { std.sys.Process } fails { BeadError } {
+    let cmd = std.sys.command(binary.clone())
+    if root.len() > 0 {
+        std.sys.arg(mut cmd, "-C")
+        std.sys.arg(mut cmd, root.clone())
+    }
+    for arg in args.clone() {
+        std.sys.arg(mut cmd, arg.clone())
+    }
+    let output_result = try std.sys.Process.run_status(cmd)
+    let output = match output_result {
+        .Ok(found) => found,
+        .Err(error) => fail BeadError.Adapter {
+            message: "failed to run `${binary}`: ${std.text.show(error)}",
+        },
+    }
+    let ok = false
+    match output.status {
+        std.sys.Exit.Code { code } => {
+            if code == 0 {
+                ok = true
+            }
+        },
+        _ => {},
+    }
+    if !ok {
+        let stderr = output.stderr.trim()
+        let stdout = output.stdout.trim()
+        let message = if stderr.len() > 0 { stderr.clone() } else { stdout.clone() }
+        let joined = std.text.join(args.clone(), " ")
+        let text = "`"
+        text.push(binary.clone())
+        text.push(" ")
+        text.push(joined)
+        text.push("` failed: ")
+        text.push(message)
+        fail BeadError.Adapter { message: text }
+    }
+    output.stdout.trim()
+}
+
+pub layer BeadAdapter.Cli(binary: str, root: str): BeadAdapter needs { std.sys.Process } {
+    fn list_beads() -> Vec<BeadRecord> fails { BeadError } {
+        let output = beads_run_bd(binary, root, bd_list_args())?
+        if output.len() == 0 {
+            return []
+        }
+        parse_bead_list_json(output)?
+    }
+
+    fn create_bead(issue: BeadIssue) -> BeadRecord fails { BeadError } {
+        let output = beads_run_bd(binary, root, bd_create_args(issue.clone()))?
+        let id_opt = parse_bead_created_id(output.clone())?
+        match id_opt {
+            .Some(id) => BeadRecord.from_issue(id, issue.clone()),
+            .None => fail BeadError.Adapter {
+                message: "bd create did not return an issue id: $output",
+            },
+        }
+    }
+
+    fn update_bead(bead_id: str, issue: BeadIssue) fails { BeadError } {
+        let _ = beads_run_bd(binary, root, bd_update_args(bead_id.clone(), issue))?
+    }
+
+    fn reopen_bead(bead_id: str, reason: str) fails { BeadError } {
+        let _ = beads_run_bd(binary, root, bd_reopen_args(bead_id.clone(), reason.clone()))?
+    }
+
+    fn add_dependency(
+        blocked_bead_id: str,
+        blocker_bead_id: str,
+    ) fails { BeadError } {
+        let args = bd_dep_add_args(blocked_bead_id.clone(), blocker_bead_id.clone())
+        match try beads_run_bd(binary, root, args) {
+            .Ok(_) => {},
+            .Err(error) => {
+                let message = std.text.ascii_lower_str(BeadError.describe(error.clone()))
+                if message.contains("already exists")
+                    || message.contains("already depends")
+                    || message.contains("duplicate")
+                {
+                } else {
+                    fail error
+                }
+            },
+        }
+    }
+
+    fn close_bead(bead_id: str, reason: str) fails { BeadError } {
+        let _ = beads_run_bd(binary, root, bd_close_args(bead_id.clone(), reason.clone()))?
+    }
+}

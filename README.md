@@ -40,10 +40,14 @@ step, runs the checks, and demonstrates failure and change propagation.
 - `blood/packages/decided/` — Blood core library: value carriers, wiki parser,
   graph validation, source scanner, acceptance locks, status propagation, proof
   freshness, artifact provenance, SQLite SQL execution, JSONL ledgers,
-  check/accept orchestration, and manifest/graph artifacts.
-- `blood/packages/decided-cli/` — the Blood `decided` CLI (`check`, `accept`,
-  `artifact record`, `manifest`, `graph`).
-- `blood/packages/decided-tui/` — self-contained terminal UI built on `tui`.
+  check/accept orchestration, manifest/graph artifacts, Beads runner and adapter
+  (`beads.blood`), and the `run_cli` CLI runner.
+- `blood/packages/decided-cli/` — repo-local Blood program root
+  (`decided_cli.main`) that provides `std.sys.Host` and delegates to
+  `decided.run_cli` (`check`, `accept`, `artifact record`, `manifest`, `graph`,
+  `beads sync`).
+- `blood/packages/decided-tui/` — self-contained terminal UI built on `tui`,
+  including a read-only Beads state (`--bd`).
 - `blood/packages/decided-ui/` — self-contained native desktop UI built on `ui`.
 - `blood/README.md` — Blood workspace overview.
 - `examples/worked/` — self-contained Rust worked example: `Cargo.toml`,
@@ -73,10 +77,12 @@ and the `examples/blood/worked/` example. Blood call sites are pure functions
 (`decided.decided(...)`, `decided.open(...)`, `decided.derive(...)`), so note
 existence is enforced by `decided check`/source scan rather than at compile
 time. Blood SQL uses the SQLite dialect, the ledger is JSONL (with a sibling
-`artifact-ledger.jsonl` for artifact provenance), and proof commands remain
-Rust-side; see [`docs/blood.md`](docs/blood.md) for the full contract
-comparison, commands, and limitations, and [`docs/philosophy.md`](docs/philosophy.md)
-for the design review.
+`artifact-ledger.jsonl` for artifact provenance), proof commands remain
+Rust-side, and `decided beads sync` matches the Rust Beads runner (same issue
+kinds including `artifact-provenance`) through the external `bd` CLI; the TUI
+shows a read-only Beads state; see [`docs/blood.md`](docs/blood.md) for the full
+contract comparison, commands, and limitations, and
+[`docs/philosophy.md`](docs/philosophy.md) for the design review.
 
 Run the Blood workspace gates from the repository root:
 
@@ -95,6 +101,7 @@ blood run decided_cli.main -- artifact record evidence_pilot_chart --root exampl
 blood run decided_cli.main -- check --release --root examples/blood/worked --wiki-dir wiki --sources sources.sql
 blood run decided_cli.main -- manifest --root examples/blood/worked --wiki-dir wiki --sources sources.sql
 blood run decided_cli.main -- graph --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+blood run decided_cli.main -- beads sync --dry-run --root examples/blood/worked --wiki-dir wiki --sources sources.sql
 ```
 
 After recording the artifact and accepting the worked notes in dependency order,
@@ -125,9 +132,34 @@ blood build decided_ui.main -o decided-ui.exe
 ./decided-ui.exe --help
 ```
 
+`decided beads sync` reconciles the same six derived issue kinds as Rust's
+`wiki beads sync` (`open-decision`, `failed-check`, `suspect-decision`,
+`ready-query`, `failed-proof`, and `artifact-provenance`) through the external
+`bd` CLI. Options are `--dry-run`, `--json`, `--root`, `--wiki-dir`, `--sources`,
+`--ledger`, `--lock-file`, `--artifact-lock-file`, `--scan`, `--as-of`, and
+`--bd <path>` (default `DECIDED_BD_BIN` or `bd`); the root is passed to `bd -C`.
+It computes `decided check` first (appending ledger rows as usual), treats check
+failures as report data, and never edits notes or SQL or writes acceptance locks;
+closing a Bead never accepts a decision. `--dry-run` still lists existing Beads
+to plan but never creates, updates, reopens, adds dependencies, or closes them.
+Real sync and `--dry-run` require `bd` to be installed on `PATH` or supplied via
+`--bd`/`DECIDED_BD_BIN` (on Windows a direct `.exe` or shell wrapper path may be
+needed). The TUI shows a read-only Beads state derived from the current check
+report even when `bd` is unavailable: the summary shows `Beads N` with
+`(bd unavailable)` or planned create/update/reopen counts, and the selected-note
+detail lists issue keys/titles, existing Bead IDs/statuses, and planned actions.
+`bd` is selected with `--bd`/`DECIDED_BD_BIN`; there is no Beads sync in the TUI,
+no dedicated Beads view, and no new navigation keys.
+
 See [`blood/README.md`](blood/README.md), [`docs/blood.md`](docs/blood.md), and
 the package READMEs under `blood/packages/` for options, outputs, and binding
-differences. The Rust quickstart commands below run from `examples/worked`.
+differences. To use the Blood CLI from another Blood project, add the core
+`decided` package as a Git dependency and call `decided.run_cli` from a small
+local `main` that provides `std.sys.Host` (fetched packages cannot provide
+`Host`, and `decided-cli` is not a fetchable dependency); the copy-paste recipe
+and required grants are in
+[`docs/blood.md`](docs/blood.md#using-decided-from-another-blood-project).
+The Rust quickstart commands below run from `examples/worked`.
 
 ## Worked-example quickstart
 
@@ -519,17 +551,23 @@ status).
 | Open decision (`open!` site or note with a `ready` block) | `open-decision: <id>` | `decided.human_acceptance_gate=true`, marked provisional; closing it does **not** accept the decision |
 | Any `sql check` fails on a note | `failed-check: <id>` | Reports the failure; the runner never rewrites or loosens wiki notes or SQL queries |
 | Any proof on a note is `FAIL`, `STALE`, or `MISSING` | `failed-proof: <id> <check>` | Reports note, check, result, and detail; has no human acceptance gate and never auto-accepts or loosens checks |
+| Any `artifact` block has freshness `STALE` or `UNRECORDED` (skip `CURRENT`) | `artifact-provenance: <id> <artifact>` | Attention only (never changes decision status or acceptance); reports note, artifact, result, and detail; type `task`, label `decided`, provisional when the note is provisional, no human acceptance gate |
 | Note status is `SUSPECT` | `suspect-decision: <id>` | Points at the dependency chain that is not `OK` |
 | `sql ready` query returns rows | `ready-query: <id>` | Signals that input is available to make the decision |
 
-Each item is keyed by `(note_id, issue_kind)` and carries metadata
+This mapping applies to both Rust `wiki beads sync` and Blood `decided beads
+sync`. Each item is keyed by `(note_id, issue_kind)` and carries metadata
 `decided.note_id`, `decided.issue_kind`, `decided.dedup_key`,
 `decided.provisional`, and acceptance-gate fields, plus a `decided` label.
 `failed-proof` items additionally carry `decided.check_name` and
 `decided.proof_result`, and are keyed by
-`<note_id>:failed-proof:<check_name>`. Reruns create missing items, update
-changed ones, and reopen a closed Bead when its condition is still present,
-using the dedup key instead of creating a duplicate.
+`<note_id>:failed-proof:<check_name>`. `artifact-provenance` items additionally
+carry `decided.artifact_name` and `decided.artifact_result`, are keyed by
+`<note_id>:artifact-provenance:<artifact_name>`, and are titled
+`Artifact provenance: <note_id> <artifact_name> (<STALE|UNRECORDED>)`. Reruns
+create missing items, update changed ones, and reopen a closed Bead when its
+condition is still present, using the dedup key instead of creating a duplicate.
+The existing five kinds, keys, and metadata are unchanged.
 
 ### Running sync
 
@@ -543,7 +581,9 @@ items through the real `bd` CLI adapter, or another `--bd`/`DECIDED_BD_BIN`
 binary. Items are written to the Beads store that `bd` resolves for the current
 repository/root (inside a Gas City rig, that rig's store). Use `--dry-run` to
 list planned actions without mutating Beads. Sync is manual: schedule it from a
-cron job, git hook, CI step, or Gas City order if you want it periodic.
+cron job, git hook, CI step, or Gas City order if you want it periodic. Blood
+exposes the same reconciliation as `decided beads sync` with the same six issue
+kinds, dry-run, and no-acceptance rules; see [`docs/blood.md`](docs/blood.md).
 
 ### What sync does and does not do
 
@@ -589,6 +629,7 @@ condition is still present. Resolve the condition in the record first:
 | Bead | Close only after |
 | --- | --- |
 | `failed-check: <id>` | The underlying problem is fixed (data repaired, value/note deliberately revised, or SQL corrected with human judgment — not loosened to go green), `wiki check` passes, and any changed note/value is re-accepted. |
+| `artifact-provenance: <id> <artifact>` | The note, declaration, or sources are fixed if needed and provenance is re-recorded with `wiki artifact record` (Rust) or `decided artifact record` (Blood) so `wiki check`/`decided check` reports `CURRENT`; never hand-edit artifact locks or ledgers. |
 | `suspect-decision: <id>` | The non-`OK` upstream dependency is resolved and accepted, and the note itself is `OK` again (or explicitly re-accepted). |
 | `open-decision: <id>` | The decision is made: code changes `open!` to `decided!`, note prose is updated, any `sql ready=` block is removed or converted to a `check`, affected proofs are refreshed if present, `wiki accept <id>` records the lock, and `wiki check --release` no longer rejects it. |
 | `ready-query: <id>` | The returned data was used to decide: update the note/value, flip `open!` to `decided!`, remove/convert the ready block, `wiki accept`, then close the ready-query and open-decision Beads together. If the data is not enough to decide, do not close — sync will reopen it. |
@@ -681,8 +722,9 @@ Explicitly out of scope for the MVP:
   commands such as the self-contained microgrid checker.
 - Artifact command execution, output-byte or output-hash storage/verification,
   and automated chart checks are out of scope. Artifacts record descriptive
-  provenance only and never gate decisions, status, or exit codes; Beads does
-  not map stale or unrecorded artifacts yet.
+  provenance only and never gate decisions, status, or exit codes; stale or
+  unrecorded artifacts surface as attention-only `artifact-provenance` Bead
+  items in both implementations.
 - Choosing or integrating an external graph/sign-off tool (throughline,
   Doorstop) or a version-control provenance layer such as DeltaDB.
 - Production UI/dashboard, Gantt chart rendering, or a full schedule engine
@@ -707,7 +749,9 @@ Open questions retained from the requirements:
   choices documented above (`256MB`, `2` threads, temporary storage disabled).
 - Artifact provenance is a trusted log of claimed command text and note/source
   hashes, not proof that an output was produced; stale artifacts are attention
-  only, and optional Beads attention or UI output display is future work.
+  only, surface as `artifact-provenance` Bead items, and appear in the TUI's
+  read-only Beads state, while displaying proposed artifact outputs in the UI is
+  future work.
 
 ## Testing and verification
 
@@ -717,7 +761,8 @@ Coverage includes parsing, macros/build checks, unknown IDs, justification
 cycles, SQL pass/fail/missing-data/error outcomes, DuckDB lockdown, lock/status
 transitions, ledger appends, graph/manifest output, ready queries, draft versus
 release behavior, proof freshness, artifact provenance hashing/freshness/
-recording, and Beads runner deduplication and no-loosening behavior.
+recording, Beads runner deduplication, six-kind issue mapping (including
+`artifact-provenance`), and no-loosening behavior.
 
 ## License
 

@@ -1,4 +1,4 @@
-namespace decided_cli
+namespace decided
 
 test "normalizes --flag=value into two tokens" {
     let args = cli_normalize_args(["--root=examples/x", "--json"])
@@ -215,9 +215,151 @@ command = echo table
         assert !std.sys.Fs.exists(std.path.join(root, "cli_marker.txt"))?
         assert !std.sys.Fs.exists("cli_marker.txt")?
 
-        assert cli_run(["artifact"])? == 2
-        assert cli_run(["artifact", "nope"])? == 2
+        assert run_cli(["artifact"])? == 2
+        assert run_cli(["artifact", "nope"])? == 2
     }
+}
+
+test "parses beads sync options and errors" {
+    let args = cli_normalize_args([
+        "--dry-run",
+        "--json",
+        "--root=examples/x",
+        "--wiki-dir",
+        "notes",
+        "--sources",
+        "db/sources.sql",
+        "--ledger",
+        "out/ledger.jsonl",
+        "--lock-file",
+        "out/locks.json",
+        "--artifact-lock-file",
+        "out/artifact-locks.json",
+        "--scan",
+        "src",
+        "--as-of",
+        "2100-01-01T00:00:00Z",
+        "--bd",
+        "fake-bd.exe",
+    ])
+    let parsed = cli_parse_beads(args)
+    match parsed {
+        .Ok(value) => {
+            assert value.root == "examples/x"
+            assert value.wiki_dir == "notes"
+            assert value.sources == "db/sources.sql"
+            assert value.ledger == "out/ledger.jsonl"
+            assert value.lock_file == "out/locks.json"
+            assert value.artifact_lock_file == "out/artifact-locks.json"
+            assert value.scan_root == "src"
+            assert value.as_of == .Some("2100-01-01T00:00:00Z")
+            assert value.bd_binary == "fake-bd.exe"
+            assert value.bd_set
+            assert value.dry_run
+            assert value.json
+        },
+        .Err(_) => { assert false },
+    }
+    let defaults = cli_parse_beads([])
+    match defaults {
+        .Ok(value) => {
+            assert value.root == "."
+            assert value.wiki_dir == "wiki"
+            assert value.sources == "sources.sql"
+            assert value.ledger == "plans/decided-mvp/build/ledger.jsonl"
+            assert value.lock_file == ""
+            assert value.artifact_lock_file == ""
+            assert value.scan_root == ""
+            assert value.as_of is .None
+            assert value.bd_binary == "bd"
+            assert !value.bd_set
+            assert !value.dry_run
+            assert !value.json
+        },
+        .Err(_) => { assert false },
+    }
+    assert cli_parse_beads(["--nope"]).is_err()
+    assert cli_parse_beads(["extra"]).is_err()
+    assert cli_parse_beads(["--root"]).is_err()
+    assert cli_parse_beads(["--wiki-dir"]).is_err()
+    assert cli_parse_beads(["--sources"]).is_err()
+    assert cli_parse_beads(["--ledger"]).is_err()
+    assert cli_parse_beads(["--lock-file"]).is_err()
+    assert cli_parse_beads(["--artifact-lock-file"]).is_err()
+    assert cli_parse_beads(["--scan"]).is_err()
+    assert cli_parse_beads(["--as-of"]).is_err()
+    assert cli_parse_beads(["--bd"]).is_err()
+
+    let usage_text = cli_usage()
+    assert usage_text.contains("decided beads sync")
+    assert usage_text.contains("--dry-run")
+    assert usage_text.contains("--bd <path>")
+}
+
+test "dispatches beads sync help and usage errors" {
+    provide { std.sys.Host } {
+        assert run_cli(["beads"])? == 2
+        assert run_cli(["beads", "nope"])? == 2
+        assert run_cli(["beads", "sync", "--help"])? == 0
+        assert run_cli(["beads", "sync", "--nope"])? == 2
+        assert run_cli(["beads", "sync", "extra"])? == 2
+        assert run_cli(["beads", "sync", "--bd"])? == 2
+    }
+}
+
+test "beads sync report renders human and json shapes" {
+    let key = decided.BeadKey.for_artifact("note", "chart")
+    let blocker = decided.BeadKey.for_failed_proof("note", "check")
+    let issue = decided.BeadIssueResult {
+        key: key.clone(),
+        bead_id: .Some("bd-1"),
+        action: decided.BeadAction.Created,
+        dependencies: [decided.BeadDependencyResult {
+            blocker_key: blocker.clone(),
+            blocker_bead_id: .None,
+            action: decided.DependencyAction.WouldAdd,
+        }],
+    }
+    let report = BeadsSyncReport {
+        command: "beads sync".clone(),
+        dry_run: true,
+        wiki_dir: "wiki",
+        sources: "sources.sql".clone(),
+        ledger: "ledger.jsonl".clone(),
+        check_failures: 1,
+        issues: [issue.clone()],
+        created: 1,
+        updated: 0,
+        reopened: 0,
+        unchanged: 0,
+        would_create: 2,
+        would_update: 0,
+        would_reopen: 0,
+        dependencies_added: 0,
+        dependencies_already_present: 0,
+        dependencies_would_add: 1,
+        dependencies_skipped_provisional: 0,
+    }
+    let human = report.render_human()
+    assert human.starts_with("decided beads sync (dry-run)\n")
+    assert human.contains("wiki_dir: wiki")
+    assert human.contains("issue note:artifact-provenance:chart: created bead=bd-1")
+    assert human.contains("  dependency note:artifact-provenance:chart blocked-by note:failed-proof:check (would_add, bead=-)")
+    assert human.contains("summary: issues=1 created=1 updated=0 reopened=0 unchanged=0 would_create=2 would_update=0 would_reopen=0 dependencies_added=0 dependencies_already_present=0 dependencies_would_add=1 dependencies_skipped_provisional=0")
+
+    let json = report.render_json()
+    assert json.ends_with("\n")
+    assert json.contains("\"command\": \"beads sync\"")
+    assert json.contains("\"dry_run\": true")
+    assert json.contains("\"check_failures\": 1")
+    assert json.contains("\"issue_kind\": \"artifact-provenance\"")
+    assert json.contains("\"artifact_name\": \"chart\"")
+    assert json.contains("\"action\": \"created\"")
+    assert json.contains("\"check_name\": \"check\"")
+    assert json.contains("\"bead_id\": \"bd-1\"")
+    assert json.contains("\"blocker_bead_id\": null")
+    assert json.contains("\"action\": \"would_add\"")
+    assert json.contains("\"dependencies_skipped_provisional\": 0")
 }
 
 test "parses manifest and graph options" {

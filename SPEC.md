@@ -233,6 +233,7 @@ The wiki and code are the record of what was decided and why. Beads holds the wo
 
 - An open decision gets one bead carrying its note ID. A human gate holds acceptance.
 - A failed check, a new SUSPECT or a ready query returning rows creates or updates a bead. A small runner does this and avoids duplicates.
+- A stale or unrecorded artifact (`STALE`/`UNRECORDED`) creates or updates a bead. Artifact provenance is attention only: it never changes decision status or acceptance.
 - Blocking dependencies are for work that truly cannot start, such as a release. Provisional work stays unblocked.
 - Closing a bead does not accept a decision. Only the lock does.
 

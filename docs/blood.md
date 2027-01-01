@@ -16,8 +16,9 @@ From the repository root:
   external packages.
 - `blood/packages/decided/` — core library (following section).
 - `blood/packages/decided-cli/` — `decided` CLI (`check`, `accept`,
-  `artifact record`, `manifest`, `graph`).
-- `blood/packages/decided-tui/` — terminal UI built on `tui`.
+  `artifact record`, `manifest`, `graph`, `beads sync`).
+- `blood/packages/decided-tui/` — terminal UI built on `tui`, with a read-only
+  Beads state (`--bd`).
 - `blood/packages/decided-ui/` — native desktop UI built on `ui`.
 - `examples/blood/worked/` — worked example with wiki, SQLite `sources.sql`,
   evidence, an evidence note with artifact provenance, and generated artifacts.
@@ -48,9 +49,9 @@ repository at a fixed commit, with `sql`, `sql.sqlite`, `tui`, `terminal`,
 
 | Package | Entry | Responsibility | Tests / docs |
 | --- | --- | --- | --- |
-| `decided` (core) | library | Carriers, wiki/graph, scanner, locks, status, proof freshness, artifact provenance/freshness, sources, SQLite SQL, JSONL ledgers, check/accept, manifest/graph artifacts. | `*_tests.blood`; [README](../blood/packages/decided/README.md) |
-| `decided-cli` | `decided_cli.main` | CLI: `check`, `accept`, `artifact record`, `manifest`, `graph`, help/version. | `main_tests.blood`; [README](../blood/packages/decided-cli/README.md) |
-| `decided-tui` | `decided_tui.main` | Terminal UI: status list, note detail with proof/artifact freshness, explicit Reload/Accept/Quit. | `TestApp` tests; [README](../blood/packages/decided-tui/README.md) |
+| `decided` (core) | library | Carriers, wiki/graph, scanner, locks, status, proof freshness, artifact provenance/freshness, sources, SQLite SQL, JSONL ledgers, check/accept, manifest/graph artifacts, Beads runner/adapter (`beads.blood`), CLI runner (`run_cli`). | `*_tests.blood`, including `beads_tests.blood` and `cli_tests.blood`; [README](../blood/packages/decided/README.md) |
+| `decided-cli` | `decided_cli.main` | Repo-local program root: provides `std.sys.Host` and delegates to `decided.run_cli` (including `beads sync`). Not a fetchable dependency. | CLI tests live in core `cli_tests.blood`; [README](../blood/packages/decided-cli/README.md) |
+| `decided-tui` | `decided_tui.main` | Terminal UI: status list, note detail with proof/artifact freshness and read-only Beads state, explicit Reload/Accept/Quit. | `TestApp` tests; [README](../blood/packages/decided-tui/README.md) |
 | `decided-ui` | `decided_ui.main` | Desktop UI: status badges, note detail with proof/artifact freshness, explicit Reload/Accept/Quit. | `Window.headless` tests; [README](../blood/packages/decided-ui/README.md) |
 | `examples/blood/worked` | `worked.main` | Worked call sites, wiki notes, evidence note/artifact provenance, SQLite `sources.sql`, evidence, artifacts. | `main_tests.blood`; [README](../examples/blood/worked/README.md) |
 
@@ -75,13 +76,21 @@ All core files use `namespace decided`; call sites spell constructors as
 | `ledger` | Append-only JSONL ledger and artifact ledger. | `LedgerRow`, `ArtifactLedgerRow`, `append_ledger`, `read_ledger`, `append_artifact_ledger`, `read_artifact_ledger`, `DEFAULT_LEDGER_FILE`, `DEFAULT_ARTIFACT_LEDGER_FILE` |
 | `check` | Check/accept orchestration and human/JSON reports. | `CheckOptions`, `check`, `compute_current_locks`, `CheckReport.exit_code`, `AcceptOptions`, `accept`, `AcceptReport` |
 | `artifacts` | Generated manifest and graph JSON. | `manifest_json`, `graph_json` |
+| `beads` | Beads issue model, status-to-issue mapping, reconciliation runner, and `bd` adapter. | `BeadIssueKind`, `BeadKey`, `BeadIssue`, `BeadRecord`, `BeadAdapter`, `BeadAdapter.Cli`, `issues_from_check_report`, `plan_beads`, `sync_beads`, `BeadSyncReport` |
+| `cli` | CLI argument parsing, dispatch, help/version, and human/JSON output for `check`, `accept`, `artifact record`, `manifest`, `graph`, and `beads sync`. | `run_cli(args)`, `BeadsSyncReport` |
 
 Sibling `*_tests.blood` files cover values, parsing, graph/scanner rules,
 admissible ranges, lock hash vectors, status propagation, proof
 hashing/freshness, artifact hashing/freshness/recording, SQLite
-loading/substitution, JSONL ledgers, check/accept, and artifacts.
+loading/substitution, JSONL ledgers, check/accept, artifacts, Beads
+model/mapping/runner (`beads_tests.blood`, using a `BeadAdapter.Memory` test
+layer), and the CLI (`cli_tests.blood`).
 
 ### `decided-cli`
+
+Repository-local program root: `decided_cli.main` only provides
+`std.sys.Host` and calls `decided.run_cli`; the CLI logic lives in the core
+package's `cli.blood`.
 
 ```sh
 blood run decided_cli.main -- --help
@@ -102,6 +111,10 @@ decided artifact record <note-id> [--name <name>] [--json] [--root <dir>]
 decided manifest [--root <dir>] [--wiki-dir <dir>] [--sources <path>]
                  [--scan <dir>] [--output <path>] [--artifact-root <dir>]
 decided graph    [same options as manifest]
+decided beads sync [--dry-run] [--json] [--root <dir>] [--wiki-dir <dir>]
+                   [--sources <path>] [--ledger <path>] [--lock-file <path>]
+                   [--artifact-lock-file <path>] [--scan <dir>]
+                   [--as-of <timestamp>] [--bd <path>]
 decided --help | -h | help
 decided --version
 ```
@@ -119,10 +132,62 @@ unless `--name` selects one, resolves the artifact ledger to
 declared command or writes acceptance locks.
 `manifest`/`graph` write under `--artifact-root` (default
 `plans/decided-mvp/build`); `--sources` is accepted for parity and ignored by
-`accept`, `manifest`, and `graph`. Exit codes: `0` success, `1` check failure,
-release-rejected provisional decision, or core error, `2` usage error. `accept`
-is the only Blood path that writes acceptance locks; `artifact record` is the
-only Blood path that writes artifact locks and `artifact-ledger.jsonl`.
+`accept`, `manifest`, and `graph`. `beads sync` accepts `--bd <path>` (default
+`DECIDED_BD_BIN` or `bd`), passes the root to `bd -C`, and computes
+`decided.check` first (appending `ledger.jsonl` rows as usual). Exit codes: `0`
+success, `1` check failure, release-rejected provisional decision, adapter/core
+error, `2` usage error. `beads sync` reports check failures as data and still
+exits `0`; adapter, core, or usage errors exit `1`/`2`. `accept` is the only
+Blood path that writes acceptance locks; `artifact record` is the only Blood
+path that writes artifact locks and `artifact-ledger.jsonl`.
+
+### Blood Beads (`decided beads sync`)
+
+Blood implements the shared Beads issue mapping and reconciliation in core
+`beads.blood`. `BeadAdapter` is an injectable service with a `BeadAdapter.Memory`
+test layer (`beads_tests.blood`) and `BeadAdapter.Cli(binary, root)`, which
+drives the external `bd` CLI with `bd -C <root>`. `decided beads sync` computes
+`decided.check` first (appending `ledger.jsonl` rows as usual), maps the report
+to work items, and reconciles them. Sync never edits wiki notes or SQL and never
+writes acceptance locks; closing a Bead never accepts a decision.
+
+| Issue kind | Condition | Key / notes |
+| --- | --- | --- |
+| `open-decision` | Open decision with a human acceptance gate | `<note_id>:open-decision`; type `decision`, provisional, `decided.human_acceptance_gate=true`, closing it does not accept |
+| `failed-check` | Any `sql check` fails | `<note_id>:failed-check`; task, reports the failure without rewriting or loosening SQL |
+| `suspect-decision` | Note status is `SUSPECT` | `<note_id>:suspect-decision`; task |
+| `ready-query` | `sql ready` returns rows | `<note_id>:ready-query`; task, provisional when the note is provisional |
+| `failed-proof` | Any proof is not `PASS` | `<note_id>:failed-proof:<check_name>`; task, carries `decided.check_name` and `decided.proof_result` |
+| `artifact-provenance` | Any artifact block has freshness `STALE` or `UNRECORDED` (skip `CURRENT`) | `<note_id>:artifact-provenance:<artifact_name>`; type `task`, label `decided`, no human acceptance gate, provisional when the note is provisional, carries `decided.artifact_name` and `decided.artifact_result`; attention only (never changes decision status or acceptance) |
+
+Titles are `Open decision: <id> (human acceptance required)`,
+`Failed check: <id>`, `Suspect decision: <id>`, `Ready query: <id>`,
+`Failed proof: <id> (<check>)`, and
+`Artifact provenance: <note_id> <artifact_name> (<STALE|UNRECORDED>)`. Every
+item carries `decided.note_id`,
+`decided.issue_kind`, `decided.dedup_key`, `decided.provisional`, and
+acceptance-gate metadata plus the `decided` label, and uses the dedup key to
+create/update/reopen instead of duplicating. The existing five kinds, keys, and
+metadata are unchanged. `artifact-provenance` descriptions include status,
+result, detail, and record-command guidance (`decided artifact record` or
+`wiki artifact record`) and warn against hand-editing artifact locks or
+ledgers.
+
+```text
+decided beads sync [--dry-run] [--json] [--root <dir>] [--wiki-dir <dir>]
+                   [--sources <path>] [--ledger <path>] [--lock-file <path>]
+                   [--artifact-lock-file <path>] [--scan <dir>]
+                   [--as-of <timestamp>] [--bd <path>]
+```
+
+`--bd` defaults to `DECIDED_BD_BIN`, else `bd`, and the root is passed to
+`bd -C`. `--dry-run` still lists existing Beads to plan create/update/reopen
+actions but never creates, updates, reopens, adds dependencies, or closes
+Beads. Sync and dry-run both require the external `bd` CLI on `PATH` or supplied
+via `--bd`/`DECIDED_BD_BIN`; on Windows the Blood `SystemProcess` path needs a
+direct `.exe` (or a shell wrapper) if `bd` is not directly executable. The TUI
+shows a read-only Beads state from the current check report and accepts `--bd`
+(see [`decided-tui`](#decided-tui)).
 
 ### `decided-tui`
 
@@ -133,30 +198,41 @@ blood build decided_tui.main -o target/decided-tui.exe
 ```
 
 Options are `--root <dir>`, `--wiki-dir <dir>`, `--sources <path>`,
-`--scan <dir>`, `--lock-file <path>`, `--ledger <path>`, `--release`/`--draft`,
-and `--help`/`-h`. With the default path options, load time searches upward
-from the current directory for an ancestor containing `examples/blood/worked/wiki`
-(or an ancestor with `wiki/` and `sources.sql` for the standard layout); explicit
-path options or `--root` skip that resolution, and with `--root` and no path
-override, paths use the standard root-relative layout. The header shows
-mode, root, counts, and `Reload`, `Accept`, `Quit`; the left panel lists
-`STATUS id` rows and the right shows the selected note's prose, links, SQL
-results, proof freshness, and artifact freshness (`artifact <name>: CURRENT`,
-`STALE`, or `UNRECORDED`, with detail). Artifact lines are attention only and do
-not change the note's status or exit code. Key handling is stateful: `Up`/`k`
-and `Down`/`j` move the selection to the previous/next note, `Home`/`End` jump
-to the first/last note, and `PageUp`/`PageDown` move by 10 notes, with the
-selection clamped to the available notes. `Tab`/`Shift-Tab`, `Enter`/`Space`,
-and mouse clicks also work for focus, selection, and actions. `r` reloads, `a`
-accepts the selected note, and `q`/`Esc` quit (`Ctrl-C` also quits through the
-runtime). `Reload` reruns `decided.check` (appending ledger rows) and preserves
-selection; `Accept` is an explicit press calling `decided.accept` with
-`accepted_by: "decided-tui"` then reloads, reports `accepted <id> sha256:...`,
-and updates the selected note's status. Feedback appears in a colored
-`tui.kit.toast` row between the summary and main panels and in the colored
-footer status along with key hints: `.Ok` on accept, `.Danger` on errors,
-`.Warn` when no note is selected, and `.Info` on reload. The TUI never writes
-locks directly. Tests are headless via `tui.TestApp<Msg>` with temp fixtures.
+`--scan <dir>`, `--lock-file <path>`, `--ledger <path>`, `--bd <path>` (default
+`DECIDED_BD_BIN` or `bd`), `--release`/`--draft`, and `--help`/`-h`. With the
+default path options, load time searches upward from the current directory for
+an ancestor containing `examples/blood/worked/wiki` (or an ancestor with `wiki/`
+and `sources.sql` for the standard layout); explicit path options or `--root`
+skip that resolution, and with `--root` and no path override, paths use the
+standard root-relative layout. The header shows mode, root, and `Reload`,
+`Accept`, `Quit`; the summary row shows status counts plus a compact `Beads N`
+with `(bd unavailable)` when `bd list` fails or planned create/update/reopen
+counts when it succeeds. The left panel lists `STATUS id` rows and the right
+shows the selected note's prose, links, SQL results, proof freshness, artifact
+freshness (`artifact <name>: CURRENT`, `STALE`, or `UNRECORDED`, with detail),
+and a read-only `Beads` section when the note has derived issues. That section
+lists each issue key/title, the existing Bead ID and status when matched, and
+the planned action (`would_create`/`would_update`/`would_reopen`/`unchanged`).
+Artifact lines are attention only and do not change the note's status or exit
+code. Derived Beads issues are always shown from the current check report even
+when `bd` is unavailable; a `bd` listing failure degrades gracefully to derived
+issues plus a `bd unavailable: ...` message. There is no Beads sync button/key,
+no dedicated Beads view, and no new navigation keys. Key handling is stateful:
+`Up`/`k` and `Down`/`j` move the selection to the previous/next note,
+`Home`/`End` jump to the first/last note, and `PageUp`/`PageDown` move by 10
+notes, with the selection clamped to the available notes. `Tab`/`Shift-Tab`,
+`Enter`/`Space`, and mouse clicks also work for focus, selection, and actions.
+`r` reloads, `a` accepts the selected note, and `q`/`Esc` quit (`Ctrl-C` also
+quits through the runtime). `Reload` reruns `decided.check` (appending ledger
+rows), refreshes the Beads state, and preserves selection; `Accept` is an
+explicit press calling `decided.accept` with `accepted_by: "decided-tui"` then
+reloads, reports `accepted <id> sha256:...`, updates the selected note's status,
+and never syncs Beads. Feedback appears in a colored `tui.kit.toast` row between
+the summary and main panels and in the colored footer status along with key
+hints: `.Ok` on accept, `.Danger` on errors, `.Warn` when no note is selected,
+and `.Info` on reload. The TUI never writes locks directly. Tests are headless
+via `tui.TestApp<Msg>` with temp fixtures and a nonexistent `bd` path, so a real
+`bd` is not required.
 
 ### `decided-ui`
 
@@ -166,8 +242,9 @@ blood build decided_ui.main -o decided-ui.exe
 ./decided-ui.exe --version
 ```
 
-A native 960x640 dark-window desktop UI with the TUI's option set plus
-`--version`/`-V`, using the same upward search from the current directory for
+A native 960x640 dark-window desktop UI with the TUI's path and mode option set
+(without `--bd`) plus `--version`/`-V`, using the same upward search from the
+current directory for
 `examples/blood/worked` by default (or the standard `wiki/` + `sources.sql`
 layout). The note detail
 shows an `Artifacts` section with freshness badges (`CURRENT`/`STALE`/
@@ -212,6 +289,18 @@ Record artifact provenance explicitly:
 blood run decided_cli.main -- artifact record evidence_pilot_chart --root examples/blood/worked --wiki-dir wiki
 ```
 
+Preview derived Beads work items (requires `bd` on `PATH` or `--bd`/`DECIDED_BD_BIN`;
+`--dry-run` still lists existing Beads to plan but never mutates them):
+
+```sh
+blood run decided_cli.main -- beads sync --dry-run --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+```
+
+With the recorded artifact, `contact_time` derives an `open-decision` work
+item, while artifact `pilot-chart` is `CURRENT` and produces no
+`artifact-provenance` item (an unrecorded or stale artifact would add an
+attention-only one).
+
 Accept in dependency order (or re-run checks until statuses settle):
 
 ```sh
@@ -228,6 +317,95 @@ reports `release rejected provisional decisions: contact_time, tank_volume`.
 Do not hand-edit lock, artifact-lock, or ledger files; regenerate them through
 the CLI/accept/record path.
 
+## Using decided from another Blood project
+
+A fetched Blood package cannot provide `std.sys.Host`, even its declared
+`entry`. The fetchable dependency is the core `decided` package, which exposes
+the CLI as the public library entry `decided.run_cli(args)`; the repository's
+`decided-cli` package is only a repo-local program root (its name also has a
+hyphen, so it is not a valid fetched package name). Never add `decided-cli` as a
+fetched dependency. Instead, the consuming project owns a tiny local `main`
+that provides `std.sys.Host` and calls `decided.run_cli(std.os.args())`.
+
+Add the core package from the repository root (the repo currently has no tags,
+so use `--branch main` or pin a 40-hex commit SHA with `--rev`; the `@<ref>`
+shorthand is a tag reference. `blood pkg add` prints the required grant lines):
+
+```sh
+# Pinned tag (or `--rev <40-hex-commit-sha>` to pin a commit):
+blood pkg add github:ap0phasi/decided@<tag> --path blood/packages/decided --caps .Clock --caps .Env --caps .Fs --caps .Process --caps .Stdio
+# Until a tag exists:
+blood pkg add github:ap0phasi/decided --branch main --path blood/packages/decided --caps .Clock --caps .Env --caps .Fs --caps .Process --caps .Stdio
+blood pkg lock
+```
+
+The core package transitively reaches `sql`, `sql.sqlite`, and `bsqlite`, so
+the consumer needs these grants in `workspace.blood` (multi-package workspace)
+or in a standalone `package.blood`:
+
+```blood
+grants: [
+    Grant { via: ["decided", "sql"], caps: [.Clock] }
+    Grant { via: ["decided", "sql.sqlite"], caps: [.Clock, .Fs, .Stdio] }
+    Grant { via: ["decided", "sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+]
+```
+
+A complete minimal standalone `package.blood` (use `tag` or `rev` in the git
+source instead of `branch` when pinning a tag/commit):
+
+```blood
+Package {
+    name: "myapp"
+    version: "0.1.0"
+    entry: "myapp.main"
+    deps: [
+        Dep {
+            name: "decided"
+            source: .Git {
+                url: "https://github.com/ap0phasi/decided.git"
+                branch: "main"
+                path: "blood/packages/decided"
+            }
+            caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+        }
+    ]
+    grants: [
+        Grant { via: ["decided", "sql"], caps: [.Clock] }
+        Grant { via: ["decided", "sql.sqlite"], caps: [.Clock, .Fs, .Stdio] }
+        Grant { via: ["decided", "sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+    ]
+}
+```
+
+The complete minimal `main.blood`:
+
+```blood
+namespace myapp
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        match try { decided.run_cli(std.os.args())? } {
+            .Ok(code) => code,
+            .Err(_) => 1,
+        }
+    }
+}
+```
+
+Then lock, run, and build:
+
+```sh
+blood pkg lock
+blood run myapp.main -- --help
+blood run myapp.main -- check --root .
+blood build myapp.main -o target/decided-cli.exe
+```
+
+Consumers that do not want the CLI can instead call the library API directly
+(`decided.check`, `decided.accept`, `decided.record_artifacts`,
+`decided.manifest_json`, `decided.graph_json`, `decided.sync_beads`, and so on).
+
 ## Shared contract vs binding differences
 
 Shared: note grammar, IDs, `[[x]]`/`![[x]]` links, `{{id}}` substitutions, SQL
@@ -240,7 +418,10 @@ input hash framing (`decided.proof-input-hash.v1`) and
 `decided.proof-locks.v1`; artifact lock schema `decided.artifact-locks.v1` and
 input hash framing (`decided.artifact-input-hash.v1`); manifest/graph schemas
 `decided.manifest.v1`/`decided.graph.v1` with additive graph `artifacts`
-metadata (`name`, `command`, `sources`, `line`).
+metadata (`name`, `command`, `sources`, `line`); Beads work-item mapping (six
+issue kinds `open-decision`, `failed-check`, `suspect-decision`, `ready-query`,
+`failed-proof`, and `artifact-provenance`, dedup keys, and `decided.*`
+metadata).
 
 | Area | Rust | Blood |
 | --- | --- | --- |
@@ -254,7 +435,7 @@ metadata (`name`, `command`, `sources`, `line`).
 | Artifact provenance | `wiki artifact record` writes `artifact-locks.json` (`decided.artifact-locks.v1`) and appends DuckDB `decided_artifact_ledger` rows; same input-hash framing. Never executes `command`, stores no output bytes/hashes; freshness is attention only. | `decided artifact record` writes the same `artifact-locks.json` schema/hash framing and appends JSONL `artifact-ledger.jsonl` beside `ledger.jsonl`; never executes `command`, stores no output bytes/hashes; freshness is attention only. |
 | Admissible ranges | Scanned from `impl Admissible`; enforced in `wiki check`. | Scanned from `type Unit = base where self >= min && self <= max` into `admissible_ranges`; enforcement in `decided check` is a follow-up. |
 | Git commit | Recorded in ledger/report metadata when available. | Currently `git_commit: "unknown"` in check/ledger output. |
-| Beads | `wiki beads sync` runner. | Not ported. |
+| Beads | `wiki beads sync` runner with six issue kinds including `artifact-provenance`; `bd` CLI adapter. | `decided beads sync` with the same six issue kinds, dedup keys, metadata, dry-run, and no-acceptance rules; `BeadAdapter.Cli` invokes `bd -C <root>`; read-only TUI Beads state (`--bd`/`DECIDED_BD_BIN`) shows derived issues and planned actions without syncing. |
 
 ## Commands
 
@@ -271,6 +452,7 @@ blood run decided_cli.main -- artifact record evidence_pilot_chart --root exampl
 blood run decided_cli.main -- check --release --root examples/blood/worked --wiki-dir wiki --sources sources.sql
 blood run decided_cli.main -- manifest --root examples/blood/worked --wiki-dir wiki --sources sources.sql
 blood run decided_cli.main -- graph --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+blood run decided_cli.main -- beads sync --dry-run --root examples/blood/worked --wiki-dir wiki --sources sources.sql
 
 blood run decided_tui.main -- --help
 blood build decided_tui.main -o target/decided-tui.exe
@@ -280,7 +462,9 @@ blood build decided_ui.main -o decided-ui.exe
 `blood pkg lock` refreshes the lock after manifest changes, `blood check`
 type-checks, and `blood test` runs package tests. Rust gates remain in
 [`../README.md`](../README.md) and [`../AGENTS.md`](../AGENTS.md); the example
-program runs with `blood run worked.main`.
+program runs with `blood run worked.main`. `beads sync` and `--dry-run` require
+`bd` on `PATH` or via `--bd`/`DECIDED_BD_BIN`; `check`, `accept`,
+`artifact record`, `manifest`, and `graph` do not require `bd`.
 
 ## Performance notes and limitations
 
@@ -289,15 +473,17 @@ Blood builds to a single native binary with in-process SQLite (`bsqlite`),
 avoiding DuckDB's startup/process weight in exchange for a smaller SQL dialect.
 The heavy work is scanning, checks over data, and hashing evidence/proof inputs,
 so parallelization and incremental scanning matter more than hash
-micro-optimization. Blood checks are serial, ledger append rewrites the file,
-and proof and artifact freshness are read-only; `std.tasks` is the expected
-parallel vehicle. Artifact provenance stored by `decided artifact record` is
-read-only during `decided check`: commands are never executed, no output bytes
-or hashes are stored or checked, and artifact freshness is attention only (no
-status or exit-code impact). SQLite lacks the DuckDB functions used by the
-Rust worked example (`examples/worked/wiki`); the `sources.sql` loader is
-small; proof commands and Beads are not ported; admissible enforcement and
-`git_commit` detection are follow-ups.
+micro-optimization. Blood checks are serial, ledger append rewrites the file, Beads
+sync shells out to the external `bd` CLI per operation, and proof and artifact
+freshness are read-only; `std.tasks` is the expected parallel vehicle. Artifact
+provenance stored by `decided artifact record` is read-only during
+`decided check`: commands are never executed, no output bytes or hashes are
+stored or checked, and artifact freshness is attention only (no status or
+exit-code impact). The TUI read-only Beads state degrades to derived issues when
+`bd` is unavailable. SQLite lacks the DuckDB functions used by the Rust worked
+example (`examples/worked/wiki`); the `sources.sql` loader is small; proof
+commands are not ported; admissible enforcement and `git_commit` detection are
+follow-ups.
 
 ## Troubleshooting and notes
 
@@ -313,8 +499,17 @@ small; proof commands and Beads are not ported; admissible enforcement and
   name is not in `std.os.args()`. The Blood toolchain is experimental on
   Windows, so hosts, FFI-backed terminal/UI packages, and `.exe` suffixes
   deserve a second look.
+- `decided beads sync` requires the external `bd` CLI on `PATH` or via
+  `--bd`/`DECIDED_BD_BIN`; the root is passed to `bd -C`. `--dry-run` still
+  lists existing Beads to plan but never mutates them. On Windows the Blood
+  `SystemProcess` path needs a direct `.exe` (or a shell wrapper) if `bd` is not
+  directly executable. The TUI's Beads state is read-only and degrades to
+  derived issues plus `(bd unavailable)` when `bd list` fails; there is no Beads
+  sync action.
 - `sh -c` proof commands remain Rust-side (`wiki prove`); Blood `decided check`
   reports freshness only. Only `decided accept` writes `acceptance-locks.json`;
   only `decided artifact record` writes `artifact-locks.json` and
-  `artifact-ledger.jsonl`; `decided check` appends `ledger.jsonl`. Regenerate
-  all of them via the CLI or explicit UI/TUI accept, never by hand.
+  `artifact-ledger.jsonl`; `decided check` appends `ledger.jsonl`. `beads sync`
+  never writes acceptance locks or edits notes/SQL, and closing a Bead never
+  accepts a decision. Regenerate all of them via the CLI or explicit UI/TUI
+  accept, never by hand.

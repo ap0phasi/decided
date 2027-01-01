@@ -25,10 +25,13 @@ differences.
 - `crates/decided-cli/` — `wiki` binary (`wiki artifact record` included).
 - `blood/packages/decided/` — Blood core library: values, wiki parser, graph
   validation, scanner, locks, status, proof freshness, artifact provenance,
-  SQLite SQL, JSONL ledgers, check/accept, artifacts.
-- `blood/packages/decided-cli/` — Blood `decided` CLI (`check`, `accept`,
-  `artifact record`, `manifest`, `graph`).
-- `blood/packages/decided-tui/` — Blood terminal UI built on `tui`.
+  SQLite SQL, JSONL ledgers, check/accept, artifacts, and Beads runner/`bd`
+  adapter (`beads.blood`).
+- `blood/packages/decided-cli/` — Blood repo-local program root
+  (`decided_cli.main`): provides `std.sys.Host` and delegates to
+  `decided.run_cli` (including `beads sync`); CLI logic lives in core `cli.blood`.
+- `blood/packages/decided-tui/` — Blood terminal UI built on `tui`, with a
+  read-only Beads state (`--bd`).
 - `blood/packages/decided-ui/` — Blood native desktop UI built on `ui`.
 - `examples/worked/` — self-contained Rust worked example: `Cargo.toml`,
   `src/lib.rs` call sites, `wiki/`, `evidence/`, and `sources.sql`.
@@ -93,9 +96,14 @@ blood run decided_cli.main -- accept <note-id> --root examples/blood/worked --wi
 blood run decided_cli.main -- artifact record <note-id> --root examples/blood/worked
 blood run decided_cli.main -- manifest --root examples/blood/worked --wiki-dir wiki --sources sources.sql
 blood run decided_cli.main -- graph --root examples/blood/worked --wiki-dir wiki --sources sources.sql
+blood run decided_cli.main -- beads sync --dry-run --root examples/blood/worked --wiki-dir wiki --sources sources.sql
 blood run decided_tui.main -- --help
 blood build decided_ui.main -o decided-ui.exe
 ```
+
+Blood `beads sync` (and `--dry-run`) requires the external `bd` CLI to be
+installed and on `PATH` (or supplied with `--bd <path>` / `DECIDED_BD_BIN`); the
+root is passed to `bd -C`.
 
 ## Conventions
 
@@ -113,12 +121,31 @@ blood build decided_ui.main -o decided-ui.exe
   top-level `blood/` relative to the scan root, `*_tests.blood`, hidden
   directories, `target`, `worktrees`, `plans`, `vendor`, `node_modules`, `dist`,
   `out`, and symlinks.
+- Other Blood projects consume the core package `decided` as a Git dependency
+  and own a local `main` calling `decided.run_cli(std.os.args())`; fetched
+  packages cannot provide `std.sys.Host`, so `decided-cli` is never a fetched
+  dependency. See `docs/blood.md` for the consumer recipe and grants.
 - Blood SQL uses the SQLite dialect and a limited `sources.sql` loader
   (`read_csv_auto`, `read_csv` with header/columns, `SELECT ... WHERE FALSE`
   empty views); DuckDB-only functions are unavailable. The Blood ledger is
   JSONL (`ledger.jsonl`), proof execution remains Rust `wiki prove`, admissible
   ranges are scanned in Blood but not yet enforced in `decided check`, and Beads
-  is not ported.
+  sync is ported (`decided beads sync`).
+- Blood Beads parity: `decided beads sync` uses the same six issue kinds,
+  dedup keys, and metadata as Rust's `wiki beads sync` (`open-decision`,
+  `failed-check`, `suspect-decision`, `ready-query`, `failed-proof`, and
+  `artifact-provenance`). `artifact-provenance` items come from `STALE` or
+  `UNRECORDED` artifact blocks (skipping `CURRENT`) and are attention only. Sync
+  computes `decided.check` (appending ledger rows as usual), treats check
+  failures as report data, and requires the external `bd` CLI on `PATH` or via
+  `--bd`/`DECIDED_BD_BIN` (the root is passed to `bd -C`); `--dry-run` still
+  lists existing Beads to plan but never creates, updates, reopens, adds
+  dependencies, or closes them. The TUI shows a read-only Beads state from the
+  current check report (`--bd`/`DECIDED_BD_BIN`): derived issues always appear,
+  and existing Bead IDs/statuses plus planned actions appear when `bd list`
+  succeeds. Reload refreshes Beads state, Accept only accepts the note and never
+  syncs Beads, and there is no Beads sync action, dedicated view, or new
+  navigation key.
 - Blood paths resolve relative to `--root` (default `.`). The CLI defaults to
   `wiki`, `sources.sql`, the root scan tree, and
   `plans/decided-mvp/build/`; the TUI/UI default to `examples/blood/worked` by
@@ -156,7 +183,8 @@ blood build decided_ui.main -o decided-ui.exe
   `Status`, `StatusGraph`, `check_failures`, `release_rejected`, or exit codes.
   Graph nodes include additive `artifacts` metadata (`name`, `command`,
   `sources`, `line`); manifest entries are unchanged and artifacts add no new
-  graph edge.
+  graph edge. Stale or unrecorded artifacts map to attention-only
+  `artifact-provenance` Bead items.
 - Add tests next to the affected crate (`crates/*/tests/`) or Blood package
   (`blood/packages/*/*_tests.blood`) and update fixtures when behavior
   intentionally changes.
@@ -169,6 +197,11 @@ blood build decided_ui.main -o decided-ui.exe
   `examples/blood/worked/plans/decided-mvp/build/acceptance-locks.json` and
   `ledger.jsonl`, or anything under `examples/worked/plans/decided-mvp/build/`;
   regenerate them through the CLI/accept path.
+- `wiki beads sync` and `decided beads sync` only reconcile Beads work items:
+  they never write acceptance locks, edit notes or SQL, or accept decisions, and
+  closing a Bead never accepts a decision. Never hand-edit Beads or lock/ledger
+  files to hide attention items; resolve the underlying condition and let sync
+  update the item.
 - Only `wiki artifact record` (Rust) and `decided artifact record` (Blood) write
   artifact locks and artifact provenance history. Never hand-edit
   `artifact-locks.json`, `artifact-ledger.jsonl`, or the DuckDB
